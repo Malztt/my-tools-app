@@ -8782,10 +8782,10 @@ const App = () => {
             <X size={11} />
           </button>
           <img
-            src="./mascot.png"
+            src="./mascot.gif"
             alt="WorkTools Mascot"
             draggable={false}
-            className="w-16 h-16 sm:w-20 sm:h-20 object-contain drop-shadow-md animate-mascot-bob pointer-events-none"
+            className="w-16 h-16 sm:w-20 sm:h-20 object-contain drop-shadow-md pointer-events-none"
           />
         </div>
       )}
