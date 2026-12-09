@@ -19,6 +19,7 @@ import {
   Move,
   Eraser,
   X,
+  RotateCcw,
 } from 'lucide-react';
 import { downloadBlob as saveAs } from '../downloadManager';
 
@@ -307,7 +308,14 @@ const PdfTextEditor = () => {
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        setEdits((prev) => prev.filter((it) => it.id !== selectedId));
+        setEdits((prev) => {
+          const target = prev.find((it) => it.id === selectedId);
+          if (!target) return prev;
+          if (target.originCover && target.text.trim()) {
+            return prev.map((it) => (it.id === selectedId ? { ...it, text: '' } : it));
+          }
+          return prev.filter((it) => it.id !== selectedId);
+        });
         setSelectedId(null);
         return;
       }
@@ -342,7 +350,17 @@ const PdfTextEditor = () => {
     };
   };
 
-  const createEditBox = ({ x, y, w, h, originCover = null, text = '', fontSizePt = 16, coverBg = '#ffffff' }) => {
+  const createEditBox = ({
+    x,
+    y,
+    w,
+    h,
+    originCover = null,
+    sourceBoxId = null,
+    text = '',
+    fontSizePt = 16,
+    coverBg = '#ffffff',
+  }) => {
     const id = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const next = {
       id,
@@ -352,6 +370,7 @@ const PdfTextEditor = () => {
       w,
       h,
       originCover,
+      sourceBoxId,
       text,
       fontId: 'sarabun',
       fontSizePt,
@@ -375,6 +394,7 @@ const PdfTextEditor = () => {
       w: boxW,
       h: boxH,
       originCover: { x: box.x, y: box.y, w: boxW, h: boxH },
+      sourceBoxId: box.id,
       text: box.text,
       fontSizePt: box.fontSizePt || 16,
       coverBg: bgHex,
@@ -488,6 +508,19 @@ const PdfTextEditor = () => {
     if (selectedId === id) setSelectedId(null);
   };
 
+  // Delete the box/text cleanly:
+  // - For existing PDF text: erase the text & keep the background cover pinned, then deselect so it disappears immediately.
+  // - For newly added text or whiteout boxes: remove the edit completely.
+  const deleteOrEraseEdit = (ed) => {
+    if (!ed) return;
+    if (ed.originCover && ed.text.trim()) {
+      setEdits((prev) => prev.map((it) => (it.id === ed.id ? { ...it, text: '' } : it)));
+      setSelectedId(null);
+    } else {
+      removeEdit(ed.id);
+    }
+  };
+
   const handleExportPdf = async () => {
     if (!pdfBytes || edits.length === 0) return;
     setExporting(true);
@@ -552,6 +585,7 @@ const PdfTextEditor = () => {
   };
 
   const currentPageEdits = edits.filter((e) => e.page === currentPage);
+  const editedSourceBoxIds = new Set(currentPageEdits.map((e) => e.sourceBoxId).filter(Boolean));
   const selectedEdit = edits.find((e) => e.id === selectedId) || null;
   const stageScale = stageRef.current ? stageRef.current.getBoundingClientRect().width / Math.max(1, pageDims.w) : 1;
 
@@ -713,27 +747,29 @@ const PdfTextEditor = () => {
                     className="block max-h-[640px] w-auto max-w-full pointer-events-none"
                   />
 
-                  {/* Clickable Detected Text Boxes */}
+                  {/* Clickable Detected Text Boxes (hide boxes already being edited/erased) */}
                   {toolMode === 'edit_existing' &&
-                    detectedBoxes.map((box) => (
-                      <div
-                        key={box.id}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => handleClickDetectedBox(e, box)}
-                        title={`คลิกเพื่อแก้: ${box.text}`}
-                        style={{
-                          left: `${box.x * 100}%`,
-                          top: `${box.y * 100}%`,
-                          width: `${box.w * 100}%`,
-                          height: `${box.h * 100}%`,
-                        }}
-                        className={`absolute cursor-pointer transition-colors ${
-                          showDetectedOutlines
-                            ? 'border border-dashed border-sky-400/50 hover:border-indigo-500 hover:bg-indigo-500/15'
-                            : 'hover:border hover:border-indigo-500 hover:bg-indigo-500/15'
-                        }`}
-                      />
-                    ))}
+                    detectedBoxes
+                      .filter((box) => !editedSourceBoxIds.has(box.id))
+                      .map((box) => (
+                        <div
+                          key={box.id}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => handleClickDetectedBox(e, box)}
+                          title={`คลิกเพื่อแก้: ${box.text}`}
+                          style={{
+                            left: `${box.x * 100}%`,
+                            top: `${box.y * 100}%`,
+                            width: `${box.w * 100}%`,
+                            height: `${box.h * 100}%`,
+                          }}
+                          className={`absolute cursor-pointer transition-colors ${
+                            showDetectedOutlines
+                              ? 'border border-dashed border-sky-400/50 hover:border-indigo-500 hover:bg-indigo-500/15'
+                              : 'hover:border hover:border-indigo-500 hover:bg-indigo-500/15'
+                          }`}
+                        />
+                      ))}
 
                   {/* Drawing Cover Box Preview */}
                   {drawRect && (
@@ -769,6 +805,9 @@ const PdfTextEditor = () => {
                   {/* User Edit Overlays (Movable & Deletable) */}
                   {currentPageEdits.map((ed) => {
                     const isSel = selectedId === ed.id;
+                    const isErasedOnly = Boolean(ed.originCover && !ed.text.trim());
+                    // Hide empty erased-only boxes unless explicitly selected from the sidebar list
+                    if (isErasedOnly && !isSel) return null;
                     const fontObj = EDITOR_FONTS.find((f) => f.id === ed.fontId) || EDITOR_FONTS[0];
                     const showBoxBg = !ed.originCover && ed.coverBg !== 'transparent';
                     return (
@@ -820,30 +859,30 @@ const PdfTextEditor = () => {
                               >
                                 <Move size={11} /> ย้าย
                               </span>
-                              {ed.text.trim() && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updateSelected({ text: '' });
-                                  }}
-                                  title="ลบเฉพาะข้อความ (คงพื้นหลังปิดทับไว้)"
-                                  className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/35 flex items-center gap-0.5"
-                                >
-                                  <Eraser size={10} /> ลบคำ
-                                </button>
-                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  removeEdit(ed.id);
+                                  deleteOrEraseEdit(ed);
                                 }}
-                                title="ลบกล่องนี้ (คืนค่าเดิม)"
-                                className="px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 hover:bg-red-500/45 flex items-center gap-0.5"
+                                title={ed.originCover ? 'ลบข้อความนี้ออกจาก PDF' : 'ลบกล่องนี้'}
+                                className="px-1.5 py-0.5 rounded bg-red-500/30 text-red-200 hover:bg-red-500/50 flex items-center gap-0.5"
                               >
-                                <X size={10} /> ลบกล่อง
+                                <Trash2 size={10} /> ลบออก
                               </button>
+                              {ed.originCover && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeEdit(ed.id);
+                                  }}
+                                  title="คืนข้อความต้นฉบับกลับมา"
+                                  className="px-1.5 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 flex items-center gap-0.5"
+                                >
+                                  <RotateCcw size={10} /> คืนเดิม
+                                </button>
+                              )}
                             </div>
 
                             <div
@@ -1046,13 +1085,24 @@ const PdfTextEditor = () => {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => removeEdit(selectedEdit.id)}
-                    className="w-full py-2 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold flex items-center justify-center gap-1.5"
-                  >
-                    <Trash2 size={13} /> ลบจุดแก้ไขนี้
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => deleteOrEraseEdit(selectedEdit)}
+                      className="flex-1 py-2 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Trash2 size={13} /> {selectedEdit.originCover ? 'ลบข้อความออก' : 'ลบกล่องนี้'}
+                    </button>
+                    {selectedEdit.originCover && (
+                      <button
+                        type="button"
+                        onClick={() => removeEdit(selectedEdit.id)}
+                        className="px-3 py-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-100 text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <RotateCcw size={13} /> คืนเดิม
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
