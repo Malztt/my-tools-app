@@ -886,10 +886,10 @@ const PdfSigner = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleAddTextStamp('สำเนาถูกต้อง', true)}
+                        onClick={() => handleAddTextStamp('สำเนาถูกต้อง', false)}
                         className="px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-indigo-50 hover:text-indigo-700 text-xs font-medium text-gray-700 flex items-center gap-1"
                       >
-                        <Stamp size={12} /> ตรา &ldquo;สำเนาถูกต้อง&rdquo;
+                        <Stamp size={12} /> สำเนาถูกต้อง
                       </button>
                     </div>
 
