@@ -16,6 +16,9 @@ import {
   Pipette,
   Eye,
   EyeOff,
+  Move,
+  Eraser,
+  X,
 } from 'lucide-react';
 import { downloadBlob as saveAs } from '../downloadManager';
 
@@ -228,7 +231,7 @@ const PdfTextEditor = () => {
   const [toolMode, setToolMode] = useState('edit_existing');
   const [showDetectedOutlines, setShowDetectedOutlines] = useState(true);
 
-  // User edits: { id, page, x, y, w, h, text, fontId, fontSizePt, color, bold, italic, coverBg }
+  // User edits: { id, page, x, y, w, h, originCover?: { x, y, w, h }, text, fontId, fontSizePt, color, bold, italic, coverBg }
   const [edits, setEdits] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [dragState, setDragState] = useState(null);
@@ -294,6 +297,41 @@ const PdfTextEditor = () => {
     }
   }, [currentPage, pageCount]);
 
+  // Keyboard shortcuts: Delete/Backspace to remove selected box, Arrow keys to nudge position
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (!selectedId) return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        setEdits((prev) => prev.filter((it) => it.id !== selectedId));
+        setSelectedId(null);
+        return;
+      }
+      const step = e.shiftKey ? 0.01 : 0.0025;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        setEdits((prev) =>
+          prev.map((it) => {
+            if (it.id !== selectedId) return it;
+            let nx = it.x;
+            let ny = it.y;
+            if (e.key === 'ArrowLeft') nx = Math.max(0, it.x - step);
+            if (e.key === 'ArrowRight') nx = Math.min(1 - it.w, it.x + step);
+            if (e.key === 'ArrowUp') ny = Math.max(0, it.y - step);
+            if (e.key === 'ArrowDown') ny = Math.min(1 - it.h, it.y + step);
+            return { ...it, x: nx, y: ny };
+          })
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedId]);
+
   const getNormPt = (e) => {
     const el = stageRef.current;
     if (!el) return { x: 0, y: 0 };
@@ -304,7 +342,7 @@ const PdfTextEditor = () => {
     };
   };
 
-  const createEditBox = ({ x, y, w, h, text = '', fontSizePt = 16, coverBg = '#ffffff' }) => {
+  const createEditBox = ({ x, y, w, h, originCover = null, text = '', fontSizePt = 16, coverBg = '#ffffff' }) => {
     const id = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const next = {
       id,
@@ -313,6 +351,7 @@ const PdfTextEditor = () => {
       y,
       w,
       h,
+      originCover,
       text,
       fontId: 'sarabun',
       fontSizePt,
@@ -328,11 +367,14 @@ const PdfTextEditor = () => {
   const handleClickDetectedBox = (e, box) => {
     e.stopPropagation();
     const bgHex = sampleBgColorFromCanvas(pageCanvasRef.current, box);
+    const boxW = Math.max(box.w, 0.06);
+    const boxH = Math.max(box.h, 0.022);
     createEditBox({
       x: box.x,
       y: box.y,
-      w: Math.max(box.w, 0.06),
-      h: Math.max(box.h, 0.022),
+      w: boxW,
+      h: boxH,
+      originCover: { x: box.x, y: box.y, w: boxW, h: boxH },
       text: box.text,
       fontSizePt: box.fontSizePt || 16,
       coverBg: bgHex,
@@ -463,19 +505,20 @@ const PdfTextEditor = () => {
         const rectH = ed.h * height;
         const rectY = height - (ed.y + ed.h) * height;
 
-        // 1. Cover original text with sampled/selected background color
+        // 1. Cover original text at its original location (originCover) or current box
         if (ed.coverBg && ed.coverBg !== 'transparent') {
           const c = hexToRgb01(ed.coverBg);
+          const cov = ed.originCover || { x: ed.x, y: ed.y, w: ed.w, h: ed.h };
           page.drawRectangle({
-            x: rectX,
-            y: rectY,
-            width: rectW,
-            height: rectH,
+            x: cov.x * width,
+            y: height - (cov.y + cov.h) * height,
+            width: cov.w * width,
+            height: cov.h * height,
             color: rgb(c.r, c.g, c.b),
           });
         }
 
-        // 2. Embed crisp 3x DPI text PNG at exact top-left of edit box
+        // 2. Embed crisp 3x DPI text PNG at current (possibly moved) box position
         if (ed.text && ed.text.trim()) {
           const fontObj = EDITOR_FONTS.find((f) => f.id === ed.fontId) || EDITOR_FONTS[0];
           const { dataUrl, ptWidth, ptHeight } = renderEditTextPng(ed.text, {
@@ -705,10 +748,29 @@ const PdfTextEditor = () => {
                     />
                   )}
 
-                  {/* User Edit Overlays */}
+                  {/* Pinned Origin Cover Rectangles (keeps original text cleanly erased even after moving the text box!) */}
+                  {currentPageEdits.map((ed) => {
+                    if (!ed.originCover || ed.coverBg === 'transparent') return null;
+                    return (
+                      <div
+                        key={`cov_${ed.id}`}
+                        style={{
+                          left: `${ed.originCover.x * 100}%`,
+                          top: `${ed.originCover.y * 100}%`,
+                          width: `${ed.originCover.w * 100}%`,
+                          height: `${ed.originCover.h * 100}%`,
+                          backgroundColor: ed.coverBg,
+                        }}
+                        className="absolute pointer-events-none z-[12]"
+                      />
+                    );
+                  })}
+
+                  {/* User Edit Overlays (Movable & Deletable) */}
                   {currentPageEdits.map((ed) => {
                     const isSel = selectedId === ed.id;
                     const fontObj = EDITOR_FONTS.find((f) => f.id === ed.fontId) || EDITOR_FONTS[0];
+                    const showBoxBg = !ed.originCover && ed.coverBg !== 'transparent';
                     return (
                       <div
                         key={ed.id}
@@ -722,12 +784,12 @@ const PdfTextEditor = () => {
                           top: `${ed.y * 100}%`,
                           width: `${ed.w * 100}%`,
                           height: `${ed.h * 100}%`,
-                          backgroundColor: ed.coverBg === 'transparent' ? 'transparent' : ed.coverBg,
+                          backgroundColor: showBoxBg ? ed.coverBg : 'transparent',
                         }}
                         className={`absolute cursor-move ${
                           isSel
-                            ? 'ring-2 ring-indigo-500 z-20'
-                            : 'hover:ring-1 hover:ring-indigo-400 z-10'
+                            ? 'ring-2 ring-indigo-500 z-30'
+                            : 'hover:ring-1 hover:ring-indigo-400 z-20'
                         }`}
                       >
                         <div
@@ -746,21 +808,47 @@ const PdfTextEditor = () => {
 
                         {isSel && (
                           <>
-                            <button
-                              type="button"
+                            {/* Floating Mini Action Bar above selected box */}
+                            <div
                               onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeEdit(ed.id);
-                              }}
-                              title="ลบจุดแก้ไขนี้"
-                              className="absolute -top-3 -right-3 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow hover:bg-red-700"
+                              className="absolute -top-8 left-0 flex items-center gap-1 px-1.5 py-1 rounded-lg bg-slate-900 text-white shadow-lg text-[10px] whitespace-nowrap z-40"
                             >
-                              <Trash2 size={11} />
-                            </button>
+                              <span
+                                onPointerDown={(e) => startEditDrag(e, ed, 'move')}
+                                className="flex items-center gap-0.5 px-1 cursor-move text-slate-300 hover:text-white"
+                                title="ลากเพื่อย้ายตำแหน่ง"
+                              >
+                                <Move size={11} /> ย้าย
+                              </span>
+                              {ed.text.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateSelected({ text: '' });
+                                  }}
+                                  title="ลบเฉพาะข้อความ (คงพื้นหลังปิดทับไว้)"
+                                  className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/35 flex items-center gap-0.5"
+                                >
+                                  <Eraser size={10} /> ลบคำ
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeEdit(ed.id);
+                                }}
+                                title="ลบกล่องนี้ (คืนค่าเดิม)"
+                                className="px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 hover:bg-red-500/45 flex items-center gap-0.5"
+                              >
+                                <X size={10} /> ลบกล่อง
+                              </button>
+                            </div>
+
                             <div
                               onPointerDown={(e) => startEditDrag(e, ed, 'resize')}
-                              title="ลากเพื่อปรับขนาดกรอบปิดทับ"
+                              title="ลากเพื่อปรับขนาดกรอบ"
                               className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-white border-2 border-indigo-600 cursor-nwse-resize shadow"
                             />
                           </>
