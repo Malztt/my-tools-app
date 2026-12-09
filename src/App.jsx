@@ -8054,7 +8054,17 @@ const App = () => {
   const [downloadToast, setDownloadToast] = useState(null);
   const [unreadDownloads, setUnreadDownloads] = useState(0);
   const [showMascot, setShowMascot] = useState(true);
+  const [mascotIdx, setMascotIdx] = useState(0);
+  const mascotFrames = ['./mascot1.gif', './mascot2.gif', './mascot3.gif'];
   const toastTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (!showMascot) return;
+    const interval = setInterval(() => {
+      setMascotIdx((prev) => (prev + 1) % 3);
+    }, 20000);
+    return () => clearInterval(interval);
+  }, [showMascot]);
 
   // Dark / Light Mode state
   const [darkMode, setDarkMode] = useState(() => {
@@ -8782,7 +8792,8 @@ const App = () => {
             <X size={11} />
           </button>
           <img
-            src="./mascot.gif"
+            key={mascotFrames[mascotIdx]}
+            src={mascotFrames[mascotIdx]}
             alt="WorkTools Mascot"
             draggable={false}
             className="w-16 h-16 sm:w-20 sm:h-20 object-contain drop-shadow-md pointer-events-none"
