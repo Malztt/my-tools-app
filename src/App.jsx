@@ -27,7 +27,14 @@ import BulkFolderCreator from './tools/BulkFolderCreator';
 import DuplicateFinder from './tools/DuplicateFinder';
 import BackgroundRemover from './tools/BackgroundRemover';
 import PrivacyBlur from './tools/PrivacyBlur';
+import PdfSigner from './tools/PdfSigner';
+import ImageStitcherA4 from './tools/ImageStitcherA4';
+import TextDiff from './tools/TextDiff';
+import PdfAiSummary from './tools/PdfAiSummary';
 import SteelDoorIntro from './components/SteelDoorIntro';
+import HomeHub from './components/HomeHub';
+import CommandPalette from './components/CommandPalette';
+import { TOOL_GROUPS, ALL_TOOLS } from './tools/toolRegistry';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, rectSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -46,7 +53,7 @@ import {
   Wifi, User, Phone, Mail, Palette, Frame, ShieldCheck,
   RotateCw, FlipHorizontal, FlipVertical, Lock, Unlock, SlidersHorizontal, Layers,
   Folder, FolderOpen, FolderPlus, ArrowRight, Undo2, History, FileArchive, Clock, CheckCircle2,
-  Wand2, LayoutGrid, FileSearch
+  Wand2, LayoutGrid, FileSearch, Home
 } from 'lucide-react';
 
 // --- Helper Functions ---
@@ -61,7 +68,7 @@ const formatSize = (bytes) => {
 // --- Components ---
 
 // 2. Image Studio (Crop, Aspect Ratio, Fit/Pad, Resize, Rotate/Flip, Filters, Convert & Batch ZIP)
-const ImageStudio = () => {
+const ImageStudio = ({ pendingFiles = null, onClearPendingFiles }) => {
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
 
   const [studioMode, setStudioMode] = useState('single'); // single, batch
@@ -100,6 +107,10 @@ const ImageStudio = () => {
   const [estimatedSize, setEstimatedSize] = useState(0);
   const [copiedImg, setCopiedImg] = useState(false);
   const [statusErr, setStatusErr] = useState('');
+  const [showBefore, setShowBefore] = useState(false);
+  const [targetKb, setTargetKb] = useState(null);
+  const [optimizingTargetKb, setOptimizingTargetKb] = useState(false);
+  const [targetKbMsg, setTargetKbMsg] = useState('');
 
   // --- Batch Mode States ---
   const [batchFiles, setBatchFiles] = useState([]);
@@ -168,11 +179,27 @@ const ImageStudio = () => {
         setContrast(100);
         setSaturation(100);
         setGrayscale(false);
+        setShowBefore(false);
+        setTargetKb(null);
+        setTargetKbMsg('');
       };
       img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
+
+  // Auto-load files routed from Home Universal Dropzone
+  useEffect(() => {
+    if (!pendingFiles || pendingFiles.length === 0) return;
+    if (pendingFiles.length === 1) {
+      setStudioMode('single');
+      loadImageFile(pendingFiles[0]);
+    } else {
+      setStudioMode('batch');
+      setBatchFiles(pendingFiles);
+    }
+    onClearPendingFiles?.();
+  }, [pendingFiles]);
 
   // Global Ctrl+V Paste listener for Single Studio
   useEffect(() => {
@@ -434,12 +461,18 @@ const ImageStudio = () => {
     } else if (preset.type === 'width') {
       setOutWidth(preset.val);
       setOutHeight(Math.max(1, Math.round(preset.val / baseRatio)));
+    } else if (preset.type === 'exact') {
+      setOutWidth(preset.w);
+      setOutHeight(preset.h);
     }
   };
 
-  // Render final processed Canvas for Single Image
-  const renderFinalCanvas = async () => {
-    if (!workingImage || !outWidth || !outHeight) return null;
+  // Render final processed Canvas for Single Image (optional custom dimensions/format)
+  const renderFinalCanvas = async (overrideW = null, overrideH = null, overrideFormat = null) => {
+    const targetW = overrideW || outWidth;
+    const targetH = overrideH || outHeight;
+    const targetFormat = overrideFormat || format;
+    if (!workingImage || !targetW || !targetH) return null;
     const img = await new Promise((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
@@ -448,8 +481,8 @@ const ImageStudio = () => {
     });
 
     const canvas = document.createElement('canvas');
-    canvas.width = outWidth;
-    canvas.height = outHeight;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
@@ -458,30 +491,30 @@ const ImageStudio = () => {
       // 1. Draw Pad Background
       if (padBgType === 'blur') {
         ctx.save();
-        ctx.filter = `blur(${Math.max(18, Math.round(outWidth * 0.025))}px) brightness(0.82)`;
-        const coverScale = Math.max(outWidth / img.naturalWidth, outHeight / img.naturalHeight) * 1.1;
+        ctx.filter = `blur(${Math.max(18, Math.round(targetW * 0.025))}px) brightness(0.82)`;
+        const coverScale = Math.max(targetW / img.naturalWidth, targetH / img.naturalHeight) * 1.1;
         const cw = img.naturalWidth * coverScale;
         const ch = img.naturalHeight * coverScale;
-        ctx.drawImage(img, (outWidth - cw) / 2, (outHeight - ch) / 2, cw, ch);
+        ctx.drawImage(img, (targetW - cw) / 2, (targetH - ch) / 2, cw, ch);
         ctx.restore();
       } else {
         ctx.fillStyle = padBgType === 'white' ? '#ffffff' : padBgType === 'black' ? '#000000' : padBgColor;
-        ctx.fillRect(0, 0, outWidth, outHeight);
+        ctx.fillRect(0, 0, targetW, targetH);
       }
 
       // 2. Draw crisp centered full image with filters
       ctx.save();
       ctx.filter = filterCss;
-      const fitScale = Math.min(outWidth / img.naturalWidth, outHeight / img.naturalHeight);
+      const fitScale = Math.min(targetW / img.naturalWidth, targetH / img.naturalHeight);
       const dw = img.naturalWidth * fitScale;
       const dh = img.naturalHeight * fitScale;
-      ctx.drawImage(img, (outWidth - dw) / 2, (outHeight - dh) / 2, dw, dh);
+      ctx.drawImage(img, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
       ctx.restore();
     } else {
       // Crop mode
-      if (format === 'image/jpeg') {
+      if (targetFormat === 'image/jpeg') {
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, outWidth, outHeight);
+        ctx.fillRect(0, 0, targetW, targetH);
       }
       const sx = Math.round(cropBox.x * img.naturalWidth);
       const sy = Math.round(cropBox.y * img.naturalHeight);
@@ -490,11 +523,105 @@ const ImageStudio = () => {
 
       ctx.save();
       ctx.filter = filterCss;
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outWidth, outHeight);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
       ctx.restore();
     }
 
     return canvas;
+  };
+
+  // Auto-compress image to fit under target KB (binary search quality + gentle downscale fallback)
+  const applyTargetKbPreset = async (kb) => {
+    if (!workingImage || !outWidth || !outHeight) return;
+    setOptimizingTargetKb(true);
+    setTargetKb(kb);
+    setTargetKbMsg('');
+    setStatusErr('');
+
+    try {
+      const targetBytes = kb * 1024;
+      const effectiveFormat = format === 'image/png' ? 'image/jpeg' : format;
+      if (format === 'image/png') {
+        setFormat('image/jpeg');
+      }
+
+      const toBlobSize = (canvas, q) =>
+        new Promise((resolve) => {
+          canvas.toBlob((blob) => resolve(blob ? blob.size : Infinity), effectiveFormat, q);
+        });
+
+      const findBestQuality = async (canvas) => {
+        let low = 0.12;
+        let high = 0.96;
+        let bestQ = null;
+        let bestSize = Infinity;
+
+        const minSize = await toBlobSize(canvas, low);
+        if (minSize > targetBytes) {
+          return { fit: false, q: low, size: minSize };
+        }
+
+        const maxSize = await toBlobSize(canvas, high);
+        if (maxSize <= targetBytes) {
+          return { fit: true, q: high, size: maxSize };
+        }
+
+        bestQ = low;
+        bestSize = minSize;
+        for (let iter = 0; iter < 7; iter++) {
+          const mid = (low + high) / 2;
+          const sz = await toBlobSize(canvas, mid);
+          if (sz <= targetBytes) {
+            bestQ = mid;
+            bestSize = sz;
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
+        return { fit: true, q: Math.round(bestQ * 100) / 100, size: bestSize };
+      };
+
+      let curW = outWidth;
+      let curH = outHeight;
+      let canvas = await renderFinalCanvas(curW, curH, effectiveFormat);
+      if (!canvas) return;
+
+      let result = await findBestQuality(canvas);
+      let didDownscale = false;
+
+      // If still too large at minimum quality, gently scale down dimensions until it fits
+      let attempts = 0;
+      while (!result.fit && attempts < 6 && Math.max(curW, curH) > 240) {
+        attempts += 1;
+        didDownscale = true;
+        const ratio = Math.max(0.55, Math.min(0.85, Math.sqrt(targetBytes / result.size) * 0.92));
+        curW = Math.max(120, Math.round(curW * ratio));
+        curH = Math.max(120, Math.round(curH * ratio));
+        canvas = await renderFinalCanvas(curW, curH, effectiveFormat);
+        if (!canvas) break;
+        result = await findBestQuality(canvas);
+      }
+
+      if (didDownscale) {
+        setOutWidth(curW);
+        setOutHeight(curH);
+      }
+      setQuality(result.q);
+      setEstimatedSize(result.size);
+
+      if (result.fit) {
+        setTargetKbMsg(
+          `ปรับอัตโนมัติให้ ≤ ${kb} KB แล้ว (${formatSize(result.size)} • คุณภาพ ${Math.round(result.q * 100)}%${didDownscale ? ` • ย่อเป็น ${curW}×${curH}` : ''}${format === 'image/png' ? ' • เปลี่ยนเป็น JPG' : ''})`
+        );
+      } else {
+        setTargetKbMsg(`ลดขนาดได้ต่ำสุด ${formatSize(result.size)} (ภาพมีรายละเอียดสูงมาก)`);
+      }
+    } catch (err) {
+      setStatusErr('คำนวณขนาดเป้าหมายไม่สำเร็จ: ' + err.message);
+    } finally {
+      setOptimizingTargetKb(false);
+    }
   };
 
   // Debounced live file size estimation
@@ -733,7 +860,18 @@ const ImageStudio = () => {
                     ผลลัพธ์ {outWidth}×{outHeight}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setShowBefore((prev) => !prev)}
+                    className={`px-2.5 py-1 rounded-lg border flex items-center gap-1 font-medium transition-all ${
+                      showBefore
+                        ? 'bg-amber-50 border-amber-300 text-amber-700'
+                        : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                    }`}
+                  >
+                    <Eye size={12} /> {showBefore ? 'ดูภาพที่แต่ง' : 'เทียบต้นฉบับ'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -751,6 +889,9 @@ const ImageStudio = () => {
                         setContrast(100);
                         setSaturation(100);
                         setGrayscale(false);
+                        setShowBefore(false);
+                        setTargetKb(null);
+                        setTargetKbMsg('');
                       };
                       img.src = originalImage;
                     }}
@@ -763,6 +904,9 @@ const ImageStudio = () => {
                     onClick={() => {
                       setOriginalImage(null);
                       setWorkingImage(null);
+                      setShowBefore(false);
+                      setTargetKb(null);
+                      setTargetKbMsg('');
                     }}
                     className="px-2.5 py-1 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 flex items-center gap-1"
                   >
@@ -773,7 +917,20 @@ const ImageStudio = () => {
 
               {/* Interactive Canvas Stage */}
               <div className="p-4 bg-slate-900 min-h-[380px] flex flex-col items-center justify-center relative select-none">
-                {framingMode === 'pad' && currentRatioObj.value ? (
+                {showBefore && originalImage ? (
+                  /* Original Untouched Preview (Show Before) */
+                  <div className="relative inline-block max-w-full overflow-hidden rounded-lg border border-amber-400/70 shadow-lg">
+                    <span className="absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-amber-500 text-slate-950 text-[11px] font-bold shadow">
+                      ภาพต้นฉบับ (ก่อนแก้ไข)
+                    </span>
+                    <img
+                      src={originalImage}
+                      alt="Original Before"
+                      draggable={false}
+                      className="block max-h-[460px] w-auto max-w-full object-contain pointer-events-none select-none"
+                    />
+                  </div>
+                ) : framingMode === 'pad' && currentRatioObj.value ? (
                   /* Live Fit / Pad Preview */
                   <div
                     className="relative overflow-hidden rounded-lg border border-slate-700 shadow-lg flex items-center justify-center"
@@ -860,7 +1017,9 @@ const ImageStudio = () => {
                 )}
 
                 <p className="text-[11px] text-slate-400 mt-3">
-                  {framingMode === 'pad'
+                  {showBefore
+                    ? 'กำลังแสดงภาพต้นฉบับก่อนแก้ไข กดปุ่ม "ดูภาพที่แต่ง" ด้านบนเพื่อกลับไปแก้ไขต่อ'
+                    : framingMode === 'pad'
                     ? 'โหมดเติมขอบ: รักษาเนื้อหาภาพทั้งหมดไว้ครบ 100% ในสัดส่วนที่เลือก'
                     : '💡 ลากตรงกลางกรอบเพื่อเลื่อนตำแหน่ง หรือลากมุมทั้ง 4 ด้านเพื่อปรับขนาดกรอบครอป'}
                 </p>
@@ -1057,6 +1216,27 @@ const ImageStudio = () => {
                         ))}
                       </div>
                     </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-2">ขนาดโซเชียลมีเดีย (Social Presets)</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { label: 'Instagram (1080×1080)', type: 'exact', w: 1080, h: 1080 },
+                          { label: 'TikTok / Story (1080×1920)', type: 'exact', w: 1080, h: 1920 },
+                          { label: 'Facebook Cover (1200×630)', type: 'exact', w: 1200, h: 630 },
+                          { label: 'YouTube Thumb (1280×720)', type: 'exact', w: 1280, h: 720 }
+                        ].map((p, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => applyResolutionPreset(p)}
+                            className="py-2 px-3 rounded-xl border border-gray-200 hover:border-indigo-400 hover:bg-indigo-50/40 text-xs font-medium text-gray-700 text-left transition-all"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1125,13 +1305,61 @@ const ImageStudio = () => {
                       </div>
                     </div>
 
+                    {/* Target File Size Presets (50 / 100 / 200 / 500 KB) */}
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="text-xs font-semibold text-gray-700">
+                          บีบอัดตามขนาดเป้าหมาย (Target Size)
+                        </label>
+                        {optimizingTargetKb && (
+                          <span className="text-[11px] text-indigo-600 font-medium animate-pulse">
+                            กำลังคำนวณ...
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-4 gap-2">
+                        {[50, 100, 200, 500].map((kb) => (
+                          <button
+                            key={kb}
+                            type="button"
+                            disabled={optimizingTargetKb}
+                            onClick={() => applyTargetKbPreset(kb)}
+                            className={`py-2 px-2 rounded-xl border text-xs font-semibold transition-all disabled:opacity-50 ${
+                              targetKb === kb
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                : 'border-gray-200 text-gray-700 hover:border-indigo-400 hover:bg-indigo-50/40'
+                            }`}
+                          >
+                            ≤ {kb} KB
+                          </button>
+                        ))}
+                      </div>
+                      {targetKbMsg && (
+                        <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-2">
+                          {targetKbMsg}
+                        </p>
+                      )}
+                    </div>
+
                     {format !== 'image/png' && (
                       <div>
                         <div className="flex justify-between text-xs font-medium text-gray-700 mb-1">
                           <span>คุณภาพ / การบีบอัด (Quality)</span>
                           <span className="font-mono text-indigo-600">{Math.round(quality * 100)}%</span>
                         </div>
-                        <input type="range" min="0.1" max="1.0" step="0.05" value={quality} onChange={(e) => setQuality(Number(e.target.value))} className="w-full accent-indigo-600" />
+                        <input
+                          type="range"
+                          min="0.1"
+                          max="1.0"
+                          step="0.05"
+                          value={quality}
+                          onChange={(e) => {
+                            setQuality(Number(e.target.value));
+                            setTargetKb(null);
+                            setTargetKbMsg('');
+                          }}
+                          className="w-full accent-indigo-600"
+                        />
                       </div>
                     )}
 
@@ -7728,9 +7956,78 @@ const DownloadHistory = () => {
 const App = () => {
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
   const isTauriDesktop = typeof window !== 'undefined' && Boolean(window.electronAPI?.saveDownloadFile);
-  const [activeTab, setActiveTab] = useState('ocr');
+  const [activeTab, setActiveTab] = useState('home');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
   const [pendingSnip, setPendingSnip] = useState(null);
+  const [pendingDrop, setPendingDrop] = useState(null); // { toolId, files }
+  const toolContainerRef = useRef(null);
+  const mainScrollRef = useRef(null);
+  const [recentToolIds, setRecentToolIds] = useState(() => {
+    try {
+      const saved = localStorage.getItem('worktools_recent_tools');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  // Global Ctrl+K / Cmd+K Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Route files dropped on Home Universal Dropzone into the target tool's file input
+  useEffect(() => {
+    if (!pendingDrop || activeTab !== pendingDrop.toolId) return;
+    if (pendingDrop.toolId === 'compress_img') return; // handled directly via ImageStudio props
+
+    const timer = setTimeout(() => {
+      const container = toolContainerRef.current;
+      if (!container) return;
+      const inputs = Array.from(container.querySelectorAll('input[type="file"]'));
+      if (inputs.length === 0) {
+        setPendingDrop(null);
+        return;
+      }
+
+      const firstFile = pendingDrop.files[0];
+      const isPdf = firstFile?.type === 'application/pdf' || firstFile?.name?.toLowerCase().endsWith('.pdf');
+      const targetInput =
+        inputs.find((inp) => {
+          const acc = (inp.getAttribute('accept') || '').toLowerCase();
+          if (!acc) return true;
+          if (isPdf) return acc.includes('pdf');
+          if (firstFile?.type?.startsWith('image/')) return acc.includes('image');
+          return true;
+        }) || inputs[0];
+
+      try {
+        const dt = new DataTransfer();
+        const filesToAssign = targetInput.multiple ? pendingDrop.files : [pendingDrop.files[0]];
+        filesToAssign.forEach((f) => dt.items.add(f));
+        targetInput.files = dt.files;
+        targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch {
+        // ignore DataTransfer errors
+      } finally {
+        setPendingDrop(null);
+      }
+    }, 80);
+
+    return () => clearTimeout(timer);
+  }, [pendingDrop, activeTab]);
 
   // Centralized Gemini API Key (shared across OCR & Searchable PDF tools)
   const [geminiApiKey, setGeminiApiKey] = useState(() => {
@@ -7905,76 +8202,18 @@ const App = () => {
     }
   }, [isElectron]);
 
-  const toolGroups = [
-    {
-      id: 'ai',
-      label: 'AI & OCR',
-      items: [
-        { id: 'ocr', label: 'ดึงข้อความ OCR', icon: Zap },
-        { id: 'bg_remover', label: 'ลบพื้นหลังรูปภาพ', icon: Wand2 },
-      ],
-    },
-    {
-      id: 'pdf',
-      label: 'จัดการ PDF',
-      items: [
-        { id: 'pdf_searchable', label: 'ทำ PDF ค้นหาได้ (OCR)', icon: FileSearch },
-        { id: 'pdf_watermark', label: 'ใส่ข้อความ PDF', icon: Type },
-        { id: 'compress_pdf', label: 'บีบ PDF', icon: FileType },
-        { id: 'pdf_merge', label: 'รวมไฟล์ PDF', icon: Files },
-        { id: 'pdf_split', label: 'แยกไฟล์ PDF', icon: Scissors },
-        { id: 'pdf_organize', label: 'จัดเรียง/หมุน/ลบ PDF', icon: LayoutGrid },
-        { id: 'pdf_protect', label: 'ล็อก/ปลดล็อก PDF', icon: Lock },
-        { id: 'pdf_conv', label: 'แปลง PDF/รูปภาพ', icon: FileType2 },
-      ],
-    },
-    {
-      id: 'media',
-      label: 'รูปภาพ & เครื่องมือ',
-      items: [
-        { id: 'compress_img', label: 'จัดการรูปภาพ', icon: FileImage },
-        { id: 'privacy_blur', label: 'เบลอ/ปิดข้อมูลลับ', icon: EyeOff },
-        { id: 'qrcode', label: 'สร้าง QR Code', icon: QrCode },
-        { id: 'xls_conv', label: 'แปลง Excel/CSV', icon: FileSpreadsheet },
-      ],
-    },
-    {
-      id: 'files',
-      label: 'จัดการไฟล์ & โฟลเดอร์',
-      items: [
-        { id: 'bulk_rename', label: 'เปลี่ยนชื่อไฟล์/โฟลเดอร์', icon: FolderOpen },
-        { id: 'bulk_folders', label: 'สร้างโฟลเดอร์เป็นชุด', icon: FolderPlus },
-        { id: 'duplicate_finder', label: 'ค้นหาไฟล์ซ้ำ', icon: Copy },
-      ],
-    },
-  ];
+  const toolGroups = TOOL_GROUPS;
+  const tools = ALL_TOOLS;
 
-  const tools = [
-    ...toolGroups.flatMap((g) => g.items),
-    { id: 'downloads', label: 'ประวัติดาวน์โหลด', icon: History },
-    { id: 'api_keys', label: 'ตั้งค่า API Key', icon: Key },
-  ];
-
-  const [openGroups, setOpenGroups] = useState(() => {
-    try {
-      const saved = localStorage.getItem('worktools_sidebar_groups');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return { ai: true, pdf: true, media: false, files: false };
+  const [openGroups, setOpenGroups] = useState({
+    ai: false,
+    pdf: false,
+    media: false,
+    files: false,
   });
 
   const toggleGroup = (groupId) => {
-    setOpenGroups((prev) => {
-      const next = { ...prev, [groupId]: !prev[groupId] };
-      try {
-        localStorage.setItem('worktools_sidebar_groups', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    setOpenGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   };
 
   // Global download interceptor & toast notification
@@ -7996,11 +8235,20 @@ const App = () => {
     };
   }, []);
 
-  // Track active tool label, auto-expand its group, & clear unread badge on opening Downloads tab
+  // Track active tool label, recent history, auto-expand its group, & clear unread badge on opening Downloads tab
   useEffect(() => {
     const found = tools.find((t) => t.id === activeTab);
     if (found && found.id !== 'downloads' && found.id !== 'api_keys') {
       setCurrentDownloadSource(found.label);
+      setRecentToolIds((prev) => {
+        const next = [found.id, ...prev.filter((id) => id !== found.id)].slice(0, 6);
+        try {
+          localStorage.setItem('worktools_recent_tools', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
     }
     if (activeTab === 'downloads') {
       setUnreadDownloads(0);
@@ -8009,28 +8257,35 @@ const App = () => {
     if (parentGroup) {
       setOpenGroups((prev) => (prev[parentGroup.id] ? prev : { ...prev, [parentGroup.id]: true }));
     }
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, behavior: 'instant' });
+    }
   }, [activeTab]);
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-gray-900 flex transition-colors duration-200">
       <SteelDoorIntro />
       {sidebarOpen && <div className="fixed inset-0 bg-black/50 z-20 md:hidden" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed inset-y-0 left-0 z-30 w-64 bg-white border-r border-gray-200 transform transition-transform duration-300 md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <aside className={`fixed inset-y-0 left-0 z-30 w-64 h-screen bg-white border-r border-gray-200 transform transition-transform duration-300 md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-4 h-full flex flex-col justify-between">
           <div className="overflow-y-auto pr-1 flex-1">
             {/* Brand Header with Custom Anvil Icon */}
-            <div className="flex items-center justify-between mb-6 px-1">
-              <div className="flex items-center gap-3">
+            <div className="flex items-center justify-between mb-4 px-1">
+              <button
+                type="button"
+                onClick={() => { setActiveTab('home'); setSidebarOpen(false); }}
+                className="flex items-center gap-3 text-left group"
+              >
                 <img
                   src="./anvil.webp"
                   alt="WorkTools Icon"
-                  className="w-10 h-10 object-contain drop-shadow-sm select-none"
+                  className="w-10 h-10 object-contain drop-shadow-sm select-none group-hover:scale-105 transition-transform"
                 />
                 <div>
-                  <h1 className="font-bold text-lg leading-tight">WorkTools</h1>
+                  <h1 className="font-bold text-lg leading-tight group-hover:text-indigo-600 transition-colors">WorkTools</h1>
                   <p className="text-[11px] text-gray-400 font-mono">v{appVersion} {isElectron ? 'Portable' : ''}</p>
                 </div>
-              </div>
+              </button>
 
               {/* Quick Theme Toggle Button */}
               <button
@@ -8042,6 +8297,37 @@ const App = () => {
                 {darkMode ? <Sun size={18} className="text-amber-400" /> : <Moon size={18} />}
               </button>
             </div>
+
+            {/* Quick Search Trigger (Ctrl+K) */}
+            <button
+              type="button"
+              onClick={() => { setCommandOpen(true); setSidebarOpen(false); }}
+              className="w-full mb-3 px-3 py-2 rounded-xl border border-gray-200 hover:border-indigo-300 bg-gray-50 hover:bg-white text-gray-500 text-xs font-medium flex items-center justify-between transition-all"
+            >
+              <span className="flex items-center gap-2">
+                <Search size={14} className="text-gray-400" />
+                <span>ค้นหาเครื่องมือ...</span>
+              </span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-gray-500 bg-white rounded border border-gray-200">
+                Ctrl K
+              </kbd>
+            </button>
+
+            {/* Home Button */}
+            <button
+              type="button"
+              onClick={() => { setActiveTab('home'); setSidebarOpen(false); }}
+              className={`w-full mb-3 flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all duration-150 ${
+                activeTab === 'home'
+                  ? 'bg-indigo-50 text-indigo-600 shadow-sm'
+                  : 'text-gray-700 hover:bg-gray-50 hover:text-gray-900'
+              }`}
+            >
+              <span className="w-7 h-7 rounded-lg tool-tile-slate flex items-center justify-center shrink-0">
+                <Home size={15} />
+              </span>
+              <span className="font-semibold text-sm">หน้าหลัก</span>
+            </button>
 
             {/* Collapsible Category Menu */}
             <nav className="space-y-2">
@@ -8076,13 +8362,15 @@ const App = () => {
                           <button
                             key={tool.id}
                             onClick={() => { setActiveTab(tool.id); setSidebarOpen(false); }}
-                            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition-all duration-150 ${activeTab === tool.id
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl transition-all duration-150 ${activeTab === tool.id
                               ? 'bg-indigo-50 text-indigo-600 shadow-sm'
                               : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
                               }`}
                           >
-                            <span className="flex items-center space-x-2.5 min-w-0">
-                              <tool.icon size={18} className="shrink-0" />
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${tool.tileClass || 'tool-tile-slate'}`}>
+                                <tool.icon size={15} />
+                              </span>
                               <span className="font-medium text-sm truncate">{tool.label}</span>
                             </span>
                           </button>
@@ -8209,10 +8497,24 @@ const App = () => {
         <header className="bg-white border-b border-gray-200 p-3.5 flex items-center justify-between md:hidden">
           <div className="flex items-center">
             <button onClick={() => setSidebarOpen(true)} className="p-2"><Menu size={24} /></button>
-            <img src="./anvil.webp" alt="WorkTools" className="w-7 h-7 object-contain ml-2" />
-            <span className="ml-2 font-bold">WorkTools</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="flex items-center ml-2"
+            >
+              <img src="./anvil.webp" alt="WorkTools" className="w-7 h-7 object-contain" />
+              <span className="ml-2 font-bold">WorkTools</span>
+            </button>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              title="ค้นหาเครื่องมือ (Ctrl+K)"
+              className="p-2 rounded-xl border border-gray-200 text-gray-600"
+            >
+              <Search size={18} />
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('downloads')}
@@ -8235,9 +8537,25 @@ const App = () => {
             </button>
           </div>
         </header>
-        <div className="flex-1 overflow-y-auto p-4 md:p-8">
-          <div className="max-w-5xl mx-auto">
-            {activeTab === 'compress_img' && <ImageStudio />}
+        <div ref={mainScrollRef} className="flex-1 overflow-y-auto p-4 md:p-8">
+          <div ref={toolContainerRef} className="max-w-5xl mx-auto">
+            {activeTab === 'home' && (
+              <HomeHub
+                onSelectTool={(id) => setActiveTab(id)}
+                onOpenToolWithFiles={(toolId, files) => {
+                  setPendingDrop({ toolId, files });
+                  setActiveTab(toolId);
+                }}
+                onOpenSearch={() => setCommandOpen(true)}
+                recentToolIds={recentToolIds}
+              />
+            )}
+            {activeTab === 'compress_img' && (
+              <ImageStudio
+                pendingFiles={pendingDrop?.toolId === 'compress_img' ? pendingDrop.files : null}
+                onClearPendingFiles={() => setPendingDrop(null)}
+              />
+            )}
             {activeTab === 'compress_pdf' && <PdfOptimizer />}
             {activeTab === 'qrcode' && <QRCodeGenerator />}
             {activeTab === 'ocr' && (
@@ -8255,8 +8573,17 @@ const App = () => {
             {activeTab === 'pdf_protect' && <PdfProtect />}
             {activeTab === 'pdf_searchable' && <PdfSearchable />}
             {activeTab === 'pdf_watermark' && <PdfWatermark />}
+            {activeTab === 'pdf_signer' && <PdfSigner />}
+            {activeTab === 'pdf_ai_summary' && (
+              <PdfAiSummary
+                apiKey={geminiApiKey}
+                onOpenApiKeySettings={() => setActiveTab('api_keys')}
+              />
+            )}
             {activeTab === 'bg_remover' && <BackgroundRemover />}
+            {activeTab === 'image_stitcher' && <ImageStitcherA4 />}
             {activeTab === 'privacy_blur' && <PrivacyBlur />}
+            {activeTab === 'text_diff' && <TextDiff />}
             {activeTab === 'xls_conv' && <ExcelConverter />}
             {activeTab === 'bulk_rename' && <BulkRenamer />}
             {activeTab === 'bulk_folders' && <BulkFolderCreator />}
@@ -8271,6 +8598,16 @@ const App = () => {
           </div>
         </div>
       </main>
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onSelectTool={(id) => {
+          setActiveTab(id);
+          setSidebarOpen(false);
+        }}
+      />
 
       {/* Global Download Completed Toast Notification */}
       {downloadToast && (

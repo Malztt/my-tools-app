@@ -1,0 +1,926 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { PDFDocument, rgb } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
+import * as pdfjs from 'pdfjs-dist';
+import {
+  PenTool,
+  Upload,
+  Download,
+  Trash2,
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  Type,
+  Image as ImageIcon,
+  Calendar,
+  Save,
+  RotateCcw,
+  Check,
+  Stamp,
+  Loader2,
+} from 'lucide-react';
+import { downloadBlob as saveAs } from '../downloadManager';
+
+const SAVED_SIGS_KEY = 'worktools_saved_signatures_v1';
+
+const formatSize = (bytes) => {
+  if (!bytes) return '0 Bytes';
+  const k = 1024;
+  const sizes = ['Bytes', 'KB', 'MB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+};
+
+// Remove white/near-white background from an uploaded signature photo
+const cleanSignatureImage = (dataUrl, threshold = 215) =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imageData.data;
+
+      let minX = canvas.width;
+      let minY = canvas.height;
+      let maxX = 0;
+      let maxY = 0;
+
+      for (let y = 0; y < canvas.height; y++) {
+        for (let x = 0; x < canvas.width; x++) {
+          const idx = (y * canvas.width + x) * 4;
+          const r = data[idx];
+          const g = data[idx + 1];
+          const b = data[idx + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum > threshold) {
+            data[idx + 3] = 0;
+          } else {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+
+      if (maxX > minX && maxY > minY) {
+        const pad = 8;
+        const sx = Math.max(0, minX - pad);
+        const sy = Math.max(0, minY - pad);
+        const sw = Math.min(canvas.width - sx, maxX - minX + pad * 2);
+        const sh = Math.min(canvas.height - sy, maxY - minY + pad * 2);
+        const cropped = document.createElement('canvas');
+        cropped.width = sw;
+        cropped.height = sh;
+        cropped.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        resolve(cropped.toDataURL('image/png'));
+      } else {
+        resolve(canvas.toDataURL('image/png'));
+      }
+    };
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+
+// Render Thai/Unicode text or stamp to a crisp transparent PNG for reliable PDF embedding
+const renderTextStampPng = (text, color = '#1e293b', fontSize = 42, isStamp = false) => {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const font = `${isStamp ? 'bold ' : ''}${fontSize}px "THSarabunPSK", system-ui, -apple-system, sans-serif`;
+  ctx.font = font;
+  const lines = String(text || '').split('\n');
+  const lineH = Math.round(fontSize * 1.25);
+  const maxW = Math.max(80, ...lines.map((l) => Math.ceil(ctx.measureText(l).width)));
+  const padX = isStamp ? 24 : 14;
+  const padY = isStamp ? 16 : 10;
+
+  canvas.width = maxW + padX * 2;
+  canvas.height = lines.length * lineH + padY * 2;
+
+  ctx.font = font;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = color;
+
+  if (isStamp) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+  }
+
+  lines.forEach((line, idx) => {
+    const w = ctx.measureText(line).width;
+    const x = isStamp ? (canvas.width - w) / 2 : padX;
+    ctx.fillText(line, x, padY + idx * lineH);
+  });
+
+  return {
+    dataUrl: canvas.toDataURL('image/png'),
+    aspect: canvas.width / canvas.height,
+  };
+};
+
+const PdfSigner = () => {
+  const [pdfFile, setPdfFile] = useState(null);
+  const [pdfBytes, setPdfBytes] = useState(null);
+  const [pageCount, setPageCount] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pagePreviewUrl, setPagePreviewUrl] = useState('');
+  const [pageDims, setPageDims] = useState({ w: 595, h: 842 });
+  const [loadingPage, setLoadingPage] = useState(false);
+
+  // Saved signatures library (localStorage)
+  const [savedSigs, setSavedSigs] = useState(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_SIGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  // Signature creator panel
+  const [creatorTab, setCreatorTab] = useState('draw'); // draw, upload, text
+  const [penColor, setPenColor] = useState('#1d4ed8'); // blue ink default
+  const [penWidth, setPenWidth] = useState(3);
+  const [hasDrawing, setHasDrawing] = useState(false);
+  const [textInput, setTextInput] = useState('');
+  const [textColor, setTextColor] = useState('#1e293b');
+  const [isStampStyle, setIsStampStyle] = useState(false);
+
+  // Placed items on PDF: { id, page, dataUrl, x, y, w, h } (normalized 0..1)
+  const [placements, setPlacements] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [dragState, setDragState] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const drawCanvasRef = useRef(null);
+  const isDrawingRef = useRef(false);
+  const lastPtRef = useRef(null);
+  const stageRef = useRef(null);
+  const pdfDocProxyRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const sigUploadRef = useRef(null);
+
+  const persistSavedSigs = (next) => {
+    setSavedSigs(next);
+    try {
+      localStorage.setItem(SAVED_SIGS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  // Render active PDF page preview
+  const renderPage = async (pdfProxy, pageNum) => {
+    if (!pdfProxy) return;
+    setLoadingPage(true);
+    try {
+      const page = await pdfProxy.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1.5 });
+      const baseViewport = page.getViewport({ scale: 1.0 });
+      setPageDims({ w: baseViewport.width, h: baseViewport.height });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      setPagePreviewUrl(canvas.toDataURL('image/png'));
+    } catch (err) {
+      setStatusMsg('แสดงหน้า PDF ไม่สำเร็จ: ' + err.message);
+    } finally {
+      setLoadingPage(false);
+    }
+  };
+
+  const handlePdfUpload = async (file) => {
+    if (!file) return;
+    setStatusMsg('');
+    try {
+      const buf = await file.arrayBuffer();
+      const copyForPdfJs = buf.slice(0);
+      const pdfProxy = await pdfjs.getDocument({ data: copyForPdfJs }).promise;
+      pdfDocProxyRef.current = pdfProxy;
+      setPdfFile(file);
+      setPdfBytes(new Uint8Array(buf));
+      setPageCount(pdfProxy.numPages);
+      setCurrentPage(1);
+      setPlacements([]);
+      setSelectedId(null);
+      await renderPage(pdfProxy, 1);
+    } catch (err) {
+      setStatusMsg('เปิดไฟล์ PDF ไม่ได้: ' + err.message);
+    }
+  };
+
+  useEffect(() => {
+    if (pdfDocProxyRef.current && currentPage >= 1 && currentPage <= pageCount) {
+      renderPage(pdfDocProxyRef.current, currentPage);
+    }
+  }, [currentPage, pageCount]);
+
+  // --- Drawing Pad Handlers ---
+  const getCanvasCoords = (e) => {
+    const canvas = drawCanvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+    };
+  };
+
+  const startDraw = (e) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    isDrawingRef.current = true;
+    const pt = getCanvasCoords(e);
+    lastPtRef.current = pt;
+    const ctx = drawCanvasRef.current.getContext('2d');
+    ctx.beginPath();
+    ctx.fillStyle = penColor;
+    ctx.arc(pt.x, pt.y, penWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    setHasDrawing(true);
+  };
+
+  const moveDraw = (e) => {
+    if (!isDrawingRef.current) return;
+    e.preventDefault();
+    const pt = getCanvasCoords(e);
+    const ctx = drawCanvasRef.current.getContext('2d');
+    ctx.strokeStyle = penColor;
+    ctx.lineWidth = penWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(lastPtRef.current.x, lastPtRef.current.y);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    lastPtRef.current = pt;
+  };
+
+  const endDraw = () => {
+    isDrawingRef.current = false;
+    lastPtRef.current = null;
+  };
+
+  const clearDrawPad = () => {
+    const canvas = drawCanvasRef.current;
+    if (!canvas) return;
+    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    setHasDrawing(false);
+  };
+
+  const exportDrawPadTrimmed = () => {
+    const canvas = drawCanvasRef.current;
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d');
+    const { width, height } = canvas;
+    const data = ctx.getImageData(0, 0, width, height).data;
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (data[(y * width + x) * 4 + 3] > 10) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX <= minX || maxY <= minY) return null;
+    const pad = 10;
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const sw = Math.min(width - sx, maxX - minX + pad * 2);
+    const sh = Math.min(height - sy, maxY - minY + pad * 2);
+    const out = document.createElement('canvas');
+    out.width = sw;
+    out.height = sh;
+    out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    return { dataUrl: out.toDataURL('image/png'), aspect: sw / sh };
+  };
+
+  const placeItemOnPage = (dataUrl, aspect = 2.4, defaultWidthRatio = 0.24) => {
+    const pageAspect = pageDims.w / pageDims.h;
+    const w = Math.min(0.6, Math.max(0.08, defaultWidthRatio));
+    const h = Math.min(0.4, (w * pageAspect) / Math.max(0.3, aspect));
+    const id = `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nextItem = {
+      id,
+      page: currentPage,
+      dataUrl,
+      x: Math.max(0.05, 0.5 - w / 2),
+      y: Math.max(0.05, 0.7 - h / 2),
+      w,
+      h,
+    };
+    setPlacements((prev) => [...prev, nextItem]);
+    setSelectedId(id);
+  };
+
+  const handleUseDrawnSig = (saveToLibrary = false) => {
+    const trimmed = exportDrawPadTrimmed();
+    if (!trimmed) return;
+    if (saveToLibrary) {
+      const next = [
+        { id: `lib_${Date.now()}`, dataUrl: trimmed.dataUrl, aspect: trimmed.aspect },
+        ...savedSigs,
+      ].slice(0, 8);
+      persistSavedSigs(next);
+    }
+    if (pdfFile) {
+      placeItemOnPage(trimmed.dataUrl, trimmed.aspect);
+    }
+    clearDrawPad();
+  };
+
+  const handleUploadSigImage = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const cleaned = await cleanSignatureImage(ev.target.result);
+        const img = new Image();
+        img.onload = () => {
+          const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+          const next = [
+            { id: `lib_${Date.now()}`, dataUrl: cleaned, aspect },
+            ...savedSigs,
+          ].slice(0, 8);
+          persistSavedSigs(next);
+          if (pdfFile) placeItemOnPage(cleaned, aspect);
+        };
+        img.src = cleaned;
+      } catch (err) {
+        setStatusMsg('ประมวลผลรูปลายเซ็นไม่สำเร็จ: ' + err.message);
+      }
+    };
+    reader.readAsDataURL(f);
+  };
+
+  const handleAddTextStamp = (customText = null, stamp = null) => {
+    const txt = (customText ?? textInput).trim();
+    if (!txt) return;
+    const useStamp = stamp ?? isStampStyle;
+    const { dataUrl, aspect } = renderTextStampPng(txt, textColor, 40, useStamp);
+    placeItemOnPage(dataUrl, aspect, useStamp ? 0.24 : Math.min(0.35, 0.08 + txt.length * 0.012));
+    if (customText === null) setTextInput('');
+  };
+
+  const addTodayDate = () => {
+    const now = new Date();
+    const thaiYear = now.getFullYear() + 543;
+    const d = String(now.getDate()).padStart(2, '0');
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    handleAddTextStamp(`${d}/${m}/${thaiYear}`, false);
+  };
+
+  // --- Drag & Resize on PDF Stage ---
+  const getNormStagePt = (e) => {
+    const el = stageRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+    };
+  };
+
+  const startItemDrag = (e, item, mode) => {
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setSelectedId(item.id);
+    setDragState({
+      id: item.id,
+      mode,
+      startPt: getNormStagePt(e),
+      startItem: { ...item },
+    });
+  };
+
+  const onStagePointerMove = (e) => {
+    if (!dragState) return;
+    e.preventDefault();
+    const pt = getNormStagePt(e);
+    const dx = pt.x - dragState.startPt.x;
+    const dy = pt.y - dragState.startPt.y;
+    const si = dragState.startItem;
+
+    setPlacements((prev) =>
+      prev.map((item) => {
+        if (item.id !== dragState.id) return item;
+        if (dragState.mode === 'move') {
+          return {
+            ...item,
+            x: Math.min(1 - si.w, Math.max(0, si.x + dx)),
+            y: Math.min(1 - si.h, Math.max(0, si.y + dy)),
+          };
+        }
+        // Proportional resize from bottom-right corner
+        const ratio = si.h / Math.max(0.01, si.w);
+        const nextW = Math.min(1 - si.x, Math.max(0.05, si.w + dx));
+        const nextH = Math.min(1 - si.y, nextW * ratio);
+        return { ...item, w: nextW, h: nextH };
+      })
+    );
+  };
+
+  const endItemDrag = () => {
+    setDragState(null);
+  };
+
+  const removePlacement = (id) => {
+    setPlacements((prev) => prev.filter((p) => p.id !== id));
+    if (selectedId === id) setSelectedId(null);
+  };
+
+  // --- Export Signed PDF ---
+  const handleExportPdf = async () => {
+    if (!pdfBytes || placements.length === 0) return;
+    setExporting(true);
+    setStatusMsg('');
+    try {
+      const pdfDoc = await PDFDocument.load(pdfBytes);
+      pdfDoc.registerFontkit(fontkit);
+      const pages = pdfDoc.getPages();
+
+      for (const item of placements) {
+        const page = pages[item.page - 1];
+        if (!page) continue;
+        const { width, height } = page.getSize();
+        const imgBytes = await fetch(item.dataUrl).then((r) => r.arrayBuffer());
+        const pngImage = await pdfDoc.embedPng(imgBytes);
+        const drawW = item.w * width;
+        const drawH = item.h * height;
+        const drawX = item.x * width;
+        const drawY = height - (item.y + item.h) * height;
+        page.drawImage(pngImage, {
+          x: drawX,
+          y: drawY,
+          width: drawW,
+          height: drawH,
+        });
+      }
+
+      const outBytes = await pdfDoc.save();
+      const blob = new Blob([outBytes], { type: 'application/pdf' });
+      const baseName = (pdfFile?.name || 'document').replace(/\.pdf$/i, '');
+      saveAs(blob, `${baseName}-signed.pdf`);
+      setStatusMsg('บันทึกเอกสาร PDF ที่เซ็นแล้วเรียบร้อย!');
+    } catch (err) {
+      setStatusMsg('ส่งออก PDF ไม่สำเร็จ: ' + err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const currentPagePlacements = placements.filter((p) => p.page === currentPage);
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-6 animate-fade-in">
+      {/* Header */}
+      <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl tool-tile-rose flex items-center justify-center shrink-0">
+            <PenTool size={21} />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-gray-800">เซ็นเอกสาร PDF (PDF Signer)</h2>
+            <p className="text-xs text-gray-500">
+              วาดลายเซ็น อัปโหลดรูปลายเซ็น (ตัดพื้นหลังขาวอัตโนมัติ) ใส่วันที่/ตราประทับ แล้วลากวางบนหน้า PDF ได้ทันที
+            </p>
+          </div>
+        </div>
+
+        {pdfFile && (
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={exporting || placements.length === 0}
+            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs sm:text-sm font-semibold shadow-sm flex items-center gap-2 transition-all self-start sm:self-auto"
+          >
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+            <span>ดาวน์โหลด PDF ({placements.length} จุด)</span>
+          </button>
+        )}
+      </div>
+
+      {/* Hidden PDF Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/pdf"
+        onChange={(e) => {
+          if (e.target.files?.[0]) handlePdfUpload(e.target.files[0]);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
+      {!pdfFile ? (
+        <div
+          onClick={() => fileInputRef.current?.click()}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const f = e.dataTransfer.files?.[0];
+            if (f) handlePdfUpload(f);
+          }}
+          className="bg-white p-12 rounded-2xl shadow-sm border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50/60 transition-all cursor-pointer text-center space-y-4"
+        >
+          <div className="w-16 h-16 rounded-2xl tool-tile-rose mx-auto flex items-center justify-center">
+            <Upload size={30} />
+          </div>
+          <div>
+            <p className="font-semibold text-gray-800 text-base">คลิกเพื่อเลือกไฟล์ PDF หรือลากไฟล์มาวางที่นี่</p>
+            <p className="text-xs text-gray-500 mt-1">รองรับเอกสาร PDF ทุกขนาด สามารถวางลายเซ็นได้หลายหน้า</p>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: PDF Canvas Stage (7 cols) */}
+          <div className="lg:col-span-7 bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            {/* Page Toolbar */}
+            <div className="p-3 bg-gray-50 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-semibold text-gray-700 truncate max-w-[160px]">{pdfFile.name}</span>
+                <span className="text-gray-400 font-mono">{formatSize(pdfFile.size)}</span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="p-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-100 disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="px-2 font-mono font-semibold text-gray-700">
+                  หน้า {currentPage} / {pageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= pageCount}
+                  onClick={() => setCurrentPage((p) => Math.min(pageCount, p + 1))}
+                  className="p-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-100 disabled:opacity-40"
+                >
+                  <ChevronRight size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="ml-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-100 text-gray-600 font-medium"
+                >
+                  เปลี่ยนไฟล์
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive PDF Page */}
+            <div
+              className="p-4 bg-slate-800 min-h-[460px] flex flex-col items-center justify-center select-none"
+              onClick={() => setSelectedId(null)}
+            >
+              {loadingPage && !pagePreviewUrl ? (
+                <div className="text-slate-300 text-xs flex items-center gap-2">
+                  <Loader2 size={16} className="animate-spin" /> กำลังโหลดหน้า PDF...
+                </div>
+              ) : (
+                <div
+                  ref={stageRef}
+                  onPointerMove={onStagePointerMove}
+                  onPointerUp={endItemDrag}
+                  onPointerCancel={endItemDrag}
+                  className="relative inline-block max-w-full shadow-2xl bg-white touch-none"
+                >
+                  <img
+                    src={pagePreviewUrl}
+                    alt={`Page ${currentPage}`}
+                    draggable={false}
+                    className="block max-h-[600px] w-auto max-w-full pointer-events-none"
+                  />
+
+                  {currentPagePlacements.map((item) => {
+                    const isSel = selectedId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        onPointerDown={(e) => startItemDrag(e, item, 'move')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedId(item.id);
+                        }}
+                        style={{
+                          left: `${item.x * 100}%`,
+                          top: `${item.y * 100}%`,
+                          width: `${item.w * 100}%`,
+                          height: `${item.h * 100}%`,
+                        }}
+                        className={`absolute cursor-move group ${
+                          isSel
+                            ? 'ring-2 ring-indigo-500 bg-indigo-500/5'
+                            : 'hover:ring-1 hover:ring-indigo-400/70'
+                        }`}
+                      >
+                        <img
+                          src={item.dataUrl}
+                          alt="Signature"
+                          draggable={false}
+                          className="w-full h-full object-contain pointer-events-none"
+                        />
+
+                        {isSel && (
+                          <>
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removePlacement(item.id);
+                              }}
+                              title="ลบรายการนี้"
+                              className="absolute -top-3 -right-3 w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow hover:bg-red-700"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                            <div
+                              onPointerDown={(e) => startItemDrag(e, item, 'resize')}
+                              title="ลากเพื่อปรับขนาด"
+                              className="absolute -bottom-2 -right-2 w-4 h-4 rounded-sm bg-white border-2 border-indigo-600 cursor-nwse-resize shadow"
+                            />
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="text-[11px] text-slate-300 mt-3">
+                คลิกลายเซ็นเพื่อลากย้ายตำแหน่ง หรือดึงมุมขวาล่างเพื่อปรับขนาด
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Signature Creator & Saved Library (5 cols) */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              {/* Tabs */}
+              <div className="grid grid-cols-3 border-b border-gray-100">
+                {[
+                  { id: 'draw', label: 'วาดลายเซ็น', icon: PenTool },
+                  { id: 'upload', label: 'อัปโหลดรูป', icon: ImageIcon },
+                  { id: 'text', label: 'ข้อความ/วันที่', icon: Type },
+                ].map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setCreatorTab(t.id)}
+                      className={`py-3 px-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        creatorTab === t.id
+                          ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/50'
+                          : 'text-gray-600 hover:bg-gray-50'
+                      }`}
+                    >
+                      <Icon size={14} />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="p-4 space-y-4">
+                {creatorTab === 'draw' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { color: '#1d4ed8', label: 'หมึกน้ำเงิน' },
+                          { color: '#0f172a', label: 'หมึกดำ' },
+                          { color: '#dc2626', label: 'หมึกแดง' },
+                        ].map((c) => (
+                          <button
+                            key={c.color}
+                            type="button"
+                            onClick={() => setPenColor(c.color)}
+                            title={c.label}
+                            style={{ backgroundColor: c.color }}
+                            className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                              penColor === c.color ? 'border-indigo-400 scale-110' : 'border-white shadow-sm'
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-xs text-gray-500">
+                        <span>ความหนา</span>
+                        <input
+                          type="range"
+                          min="1.5"
+                          max="6"
+                          step="0.5"
+                          value={penWidth}
+                          onChange={(e) => setPenWidth(Number(e.target.value))}
+                          className="w-20 accent-indigo-600"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="relative rounded-xl border-2 border-dashed border-gray-300 bg-white overflow-hidden">
+                      <canvas
+                        ref={drawCanvasRef}
+                        width={520}
+                        height={200}
+                        onPointerDown={startDraw}
+                        onPointerMove={moveDraw}
+                        onPointerUp={endDraw}
+                        onPointerCancel={endDraw}
+                        className="w-full h-40 cursor-crosshair touch-none block"
+                      />
+                      {!hasDrawing && (
+                        <span className="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none">
+                          เซ็นชื่อในกรอบนี้ด้วยเมาส์หรือ Trackpad
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={clearDrawPad}
+                        className="px-3 py-2 rounded-xl border border-gray-200 hover:bg-gray-50 text-xs font-semibold text-gray-600 flex items-center gap-1"
+                      >
+                        <RotateCcw size={13} /> ล้าง
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasDrawing}
+                        onClick={() => handleUseDrawnSig(true)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Save size={13} /> วางลง PDF + บันทึกไว้ใช้ซ้ำ
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {creatorTab === 'upload' && (
+                  <div className="space-y-3">
+                    <input
+                      ref={sigUploadRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadSigImage}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => sigUploadRef.current?.click()}
+                      className="w-full py-8 px-4 rounded-xl border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50 text-center space-y-2 transition-all"
+                    >
+                      <Upload size={24} className="mx-auto text-indigo-500" />
+                      <div className="text-xs font-semibold text-gray-700">
+                        เลือกรูปลายเซ็น (ถ่ายจากกระดาษขาวหรือ PNG)
+                      </div>
+                      <p className="text-[11px] text-gray-400">
+                        ระบบจะตัดพื้นหลังสีขาวออกให้เหลือแต่เส้นลายเซ็นโปร่งใสอัตโนมัติ
+                      </p>
+                    </button>
+                  </div>
+                )}
+
+                {creatorTab === 'text' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={addTodayDate}
+                        className="px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-indigo-50 hover:text-indigo-700 text-xs font-medium text-gray-700 flex items-center gap-1"
+                      >
+                        <Calendar size={12} /> ใส่วันที่วันนี้ (พ.ศ.)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddTextStamp('สำเนาถูกต้อง', true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-indigo-50 hover:text-indigo-700 text-xs font-medium text-gray-700 flex items-center gap-1"
+                      >
+                        <Stamp size={12} /> ตรา &ldquo;สำเนาถูกต้อง&rdquo;
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      placeholder="พิมพ์ชื่อในวงเล็บ เช่น (นายสมชาย ใจดี) หรือข้อความที่ต้องการ..."
+                      className="w-full p-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-indigo-500"
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {['#1e293b', '#1d4ed8', '#dc2626'].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setTextColor(c)}
+                            style={{ backgroundColor: c }}
+                            className={`w-5 h-5 rounded-full border-2 ${
+                              textColor === c ? 'border-indigo-400 scale-110' : 'border-white shadow-sm'
+                            }`}
+                          />
+                        ))}
+                        <label className="flex items-center gap-1.5 text-xs text-gray-600 ml-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isStampStyle}
+                            onChange={(e) => setIsStampStyle(e.target.checked)}
+                            className="accent-indigo-600"
+                          />
+                          <span>กรอบตราประทับ</span>
+                        </label>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!textInput.trim()}
+                        onClick={() => handleAddTextStamp()}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Plus size={14} /> วางลง PDF
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Saved Signatures Library */}
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-gray-700">ลายเซ็นที่บันทึกไว้ ({savedSigs.length})</h3>
+                <span className="text-[11px] text-gray-400">คลิกเพื่อวางลงหน้าปัจจุบัน</span>
+              </div>
+
+              {savedSigs.length === 0 ? (
+                <p className="text-xs text-gray-400 text-center py-4">
+                  ยังไม่มีลายเซ็นที่บันทึกไว้ ลองวาดหรืออัปโหลดด้านบนเพื่อเก็บไว้ใช้ครั้งถัดไป
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  {savedSigs.map((sig) => (
+                    <div
+                      key={sig.id}
+                      className="group relative rounded-xl border border-gray-200 hover:border-indigo-400 bg-gray-50/70 p-2 flex items-center justify-center h-16 cursor-pointer transition-all"
+                      onClick={() => placeItemOnPage(sig.dataUrl, sig.aspect || 2.4)}
+                    >
+                      <img src={sig.dataUrl} alt="Saved signature" className="max-h-full max-w-full object-contain" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          persistSavedSigs(savedSigs.filter((s) => s.id !== sig.id));
+                        }}
+                        title="ลบลายเซ็นนี้"
+                        className="absolute top-1 right-1 p-1 rounded-md bg-white/90 text-gray-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity shadow-sm"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {statusMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2">
+                <Check size={15} className="shrink-0" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default PdfSigner;

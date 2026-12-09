@@ -90,6 +90,79 @@ html.dark .hover\:bg-gray-100:hover {
   background-color: #334155 !important;
 }
 
+/* --- Color-Coded Soft Tinted Icon Tiles (JellyKit-inspired, Light & Dark safe) --- */
+.tool-tile-violet {
+  background-color: #f3effc !important;
+  color: #6d28d9 !important;
+}
+html.dark .tool-tile-violet {
+  background-color: rgba(139, 92, 246, 0.18) !important;
+  color: #c4b5fd !important;
+}
+
+.tool-tile-sky {
+  background-color: #eaf4fc !important;
+  color: #0369a1 !important;
+}
+html.dark .tool-tile-sky {
+  background-color: rgba(56, 189, 248, 0.16) !important;
+  color: #7dd3fc !important;
+}
+
+.tool-tile-rose {
+  background-color: #fdf0ee !important;
+  color: #be3b2b !important;
+}
+html.dark .tool-tile-rose {
+  background-color: rgba(244, 63, 94, 0.16) !important;
+  color: #fda4af !important;
+}
+
+.tool-tile-sage {
+  background-color: #ecf7ef !important;
+  color: #15803d !important;
+}
+html.dark .tool-tile-sage {
+  background-color: rgba(34, 197, 94, 0.16) !important;
+  color: #86efac !important;
+}
+
+.tool-tile-amber {
+  background-color: #fef6e4 !important;
+  color: #b45309 !important;
+}
+html.dark .tool-tile-amber {
+  background-color: rgba(245, 158, 11, 0.17) !important;
+  color: #fcd34d !important;
+}
+
+.tool-tile-teal {
+  background-color: #e8f7f6 !important;
+  color: #0f766e !important;
+}
+html.dark .tool-tile-teal {
+  background-color: rgba(20, 184, 166, 0.16) !important;
+  color: #5eead4 !important;
+}
+
+.tool-tile-orange {
+  background-color: #fef2e8 !important;
+  color: #c2410c !important;
+}
+html.dark .tool-tile-orange {
+  background-color: rgba(249, 115, 22, 0.17) !important;
+  color: #fdba74 !important;
+}
+
+.tool-tile-slate {
+  background-color: #f1f5f9 !important;
+  color: #475569 !important;
+}
+html.dark .tool-tile-slate {
+  background-color: rgba(148, 163, 184, 0.16) !important;
+  color: #cbd5e1 !important;
+}
+
 /* --- Steel Blast Door Launch Intro --- */
 .steel-door-panel {
   position: absolute;
