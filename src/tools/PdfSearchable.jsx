@@ -11,6 +11,7 @@ import {
 } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjs from 'pdfjs-dist';
+import { loadEditablePdfDoc } from './pdfSafeLoad';
 import {
   FileSearch,
   Upload,
@@ -367,10 +368,14 @@ export default function PdfSearchable() {
     [pages]
   );
 
-  // Render a single PDF page to crisp PNG DataURL at high resolution for OCR
+  // Render a single PDF page to crisp PNG DataURL at high resolution for OCR (capped to prevent WASM OOM on huge scanned PDFs)
   const renderPageForOcr = async (pdfDocJs, pageNum, scale, enhance) => {
     const page = await pdfDocJs.getPage(pageNum);
-    const viewport = page.getViewport({ scale });
+    const baseVp = page.getViewport({ scale: 1.0 });
+    const maxCanvasSide = 2200;
+    const maxBase = Math.max(baseVp.width, baseVp.height, 1);
+    const effectiveScale = Math.min(scale, maxCanvasSide / maxBase);
+    const viewport = page.getViewport({ scale: Math.max(0.5, effectiveScale) });
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
@@ -462,7 +467,6 @@ export default function PdfSearchable() {
       const langPath = isBest
         ? 'https://tessdata.projectnaptha.com/4.0.0_best'
         : 'https://tessdata.projectnaptha.com/4.0.0_fast';
-      const cachePath = isBest ? './tessdata-best' : './tessdata-fast';
 
       setProgressMsg(
         `กำลังโหลดโมเดล ${isBest ? 'Best (แม่นยำสูง)' : 'Fast (เร็ว)'} (${tessLang}) ครั้งแรกอาจใช้เวลาสักครู่...`
@@ -470,7 +474,6 @@ export default function PdfSearchable() {
       const Tesseract = await import('tesseract.js');
       tessWorker = await Tesseract.createWorker(tessLang, 1, {
         langPath,
-        cachePath,
         logger: (m) => {
           if (m.status === 'loading language traineddata' || m.status === 'initializing api') {
             setProgressMsg(
@@ -485,6 +488,8 @@ export default function PdfSearchable() {
 
       const targetList = Array.from(targetPageSet).sort((a, b) => a - b);
       let completed = 0;
+      let successCount = 0;
+      let failCount = 0;
 
       // Mark skipped pages upfront
       setPages((prev) =>
@@ -512,6 +517,7 @@ export default function PdfSearchable() {
             rendered.height
           );
 
+          successCount += 1;
           setPages((prev) =>
             prev.map((p) =>
               p.pageNum === pageNum
@@ -520,11 +526,16 @@ export default function PdfSearchable() {
             )
           );
         } catch (pageErr) {
+          failCount += 1;
           console.error(`OCR failed on page ${pageNum}:`, pageErr);
+          const errText =
+            typeof pageErr === 'string'
+              ? pageErr
+              : pageErr?.message || String(pageErr || '') || 'อ่านข้อความไม่สำเร็จ';
           setPages((prev) =>
             prev.map((p) =>
               p.pageNum === pageNum
-                ? { ...p, ocrStatus: 'error', ocrError: pageErr?.message || 'อ่านข้อความไม่สำเร็จ' }
+                ? { ...p, ocrStatus: 'error', ocrError: errText }
                 : p
             )
           );
@@ -535,9 +546,13 @@ export default function PdfSearchable() {
       }
 
       if (cancelRef.current) {
-        setSuccessMsg(`หยุดการทำงานแล้ว (ทำ OCR สำเร็จ ${completed} หน้า — ยังสามารถบันทึกผลลัพธ์ที่มีได้)`);
+        setSuccessMsg(`หยุดการทำงานแล้ว (ทำ OCR สำเร็จ ${successCount} หน้า — ยังสามารถบันทึกผลลัพธ์ที่มีได้)`);
+      } else if (successCount === 0 && failCount > 0) {
+        setError(`ทำ OCR ไม่สำเร็จทั้ง ${failCount} หน้า กรุณาลองเปลี่ยนความละเอียดเป็น 1.5x หรือสลับโหมดโมเดลเป็น Fast แล้วลองใหม่ครับ`);
+      } else if (failCount > 0) {
+        setSuccessMsg(`ทำ OCR สำเร็จ ${successCount} หน้า (ผิดพลาด ${failCount} หน้า) — สามารถตรวจสอบและดาวน์โหลด Searchable PDF ได้`);
       } else {
-        setSuccessMsg(`ทำ OCR ครบ ${targetList.length} หน้าเรียบร้อย! สามารถตรวจสอบ/แก้ไขข้อความและกดดาวน์โหลด Searchable PDF ได้ทันที`);
+        setSuccessMsg(`ทำ OCR ครบ ${successCount} หน้าเรียบร้อย! สามารถตรวจสอบ/แก้ไขข้อความและกดดาวน์โหลด Searchable PDF ได้ทันที`);
       }
     } catch (err) {
       console.error(err);
@@ -593,7 +608,8 @@ export default function PdfSearchable() {
     setError('');
 
     try {
-      const pdfDoc = await PDFDocument.load(pdfBuffer.slice(0), { ignoreEncryption: true });
+      const pdfDocJs = await pdfjs.getDocument({ data: pdfBuffer.slice(0) }).promise;
+      const { pdfDoc } = await loadEditablePdfDoc(pdfBuffer.slice(0), pdfDocJs);
       pdfDoc.registerFontkit(fontkit);
 
       const fontRes = await fetch('./THSarabunPSK.ttf');
