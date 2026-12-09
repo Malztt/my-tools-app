@@ -95,14 +95,6 @@ export const TOOL_GROUPS = [
         keywords: ['searchable', 'pdf', 'ocr', 'scan', 'ค้นหาได้', 'สแกน', 'คัดลอกข้อความ'],
       },
       {
-        id: 'pdf_watermark',
-        label: 'ใส่ข้อความ PDF',
-        description: 'ใส่ลายน้ำ เลขหน้า หรือข้อความกำกับลงในเอกสาร PDF ทุกหน้า',
-        icon: Type,
-        tileClass: 'tool-tile-rose',
-        keywords: ['watermark', 'text', 'stamp', 'pdf', 'ลายน้ำ', 'ใส่ข้อความ', 'เลขหน้า'],
-      },
-      {
         id: 'compress_pdf',
         label: 'บีบ PDF',
         description: 'ลดขนาดไฟล์ PDF ให้เล็กลงเพื่อส่งอีเมลหรืออัปโหลดเข้าระบบ',

@@ -8619,7 +8619,6 @@ const App = () => {
             {activeTab === 'pdf_organize' && <PdfOrganizer />}
             {activeTab === 'pdf_protect' && <PdfProtect />}
             {activeTab === 'pdf_searchable' && <PdfSearchable />}
-            {activeTab === 'pdf_watermark' && <PdfWatermark />}
             {activeTab === 'pdf_text_editor' && <PdfTextEditor />}
             {activeTab === 'pdf_signer' && <PdfSigner />}
             {activeTab === 'pdf_ai_summary' && (

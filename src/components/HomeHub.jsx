@@ -53,7 +53,6 @@ const SUGGESTED_TOOLS_BY_TYPE = {
     'compress_pdf',
     'pdf_split',
     'pdf_organize',
-    'pdf_watermark',
     'pdf_searchable',
     'pdf_protect',
     'pdf_conv',
