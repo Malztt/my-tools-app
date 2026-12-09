@@ -8053,6 +8053,7 @@ const App = () => {
   // Download Toast & Unread Counter
   const [downloadToast, setDownloadToast] = useState(null);
   const [unreadDownloads, setUnreadDownloads] = useState(0);
+  const [showMascot, setShowMascot] = useState(true);
   const toastTimerRef = useRef(null);
 
   // Dark / Light Mode state
@@ -8766,6 +8767,26 @@ const App = () => {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Floating Bottom-Right Mascot */}
+      {showMascot && !downloadToast && (
+        <div className="fixed bottom-3 right-3 z-40 group select-none">
+          <button
+            type="button"
+            onClick={() => setShowMascot(false)}
+            title="ซ่อนมาสคอต"
+            className="absolute -top-1.5 -right-1.5 z-10 w-5 h-5 rounded-full bg-gray-800/80 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-600 shadow"
+          >
+            <X size={11} />
+          </button>
+          <img
+            src="./mascot.png"
+            alt="WorkTools Mascot"
+            draggable={false}
+            className="w-16 h-16 sm:w-20 sm:h-20 object-contain drop-shadow-md animate-mascot-bob pointer-events-none"
+          />
         </div>
       )}
 

@@ -255,3 +255,16 @@ html.dark .tool-tile-slate {
 .steel-seam-fade {
   opacity: 0;
 }
+
+@keyframes mascotBob {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-1.5deg);
+  }
+}
+
+.animate-mascot-bob {
+  animation: mascotBob 1.8s ease-in-out infinite;
+}
