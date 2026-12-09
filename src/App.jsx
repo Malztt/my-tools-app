@@ -8073,7 +8073,8 @@ const App = () => {
 
   // Auto-Update State (Portable & Desktop)
   const [appVersion, setAppVersion] = useState('1.0.0');
-  const [updateInfo, setUpdateInfo] = useState(null); // { hasUpdate, latestVersion, downloadUrl, releaseUrl }
+  const [updateInfo, setUpdateInfo] = useState(null); // { hasUpdate, latestVersion, downloadUrl, releaseUrl, releaseNotes }
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingProgress, setUpdatingProgress] = useState(null); // { percent, status }
   const [updateStatusMsg, setUpdateStatusMsg] = useState('');
@@ -8097,13 +8098,30 @@ const App = () => {
     return false;
   };
 
-  const handleCheckUpdate = async (silent = false) => {
+  const handleCheckUpdate = async (silent = false, overrideCurrentVer = null) => {
     if (!silent) {
       setCheckingUpdate(true);
       setUpdateStatusMsg('');
     }
+    const maybeOpenPrompt = (info) => {
+      if (!info?.hasUpdate) return;
+      if (!silent) {
+        setShowUpdateModal(true);
+        return;
+      }
+      try {
+        const skippedVer = localStorage.getItem('worktools_skipped_update_version');
+        if (skippedVer && skippedVer === String(info.latestVersion || '')) {
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      setShowUpdateModal(true);
+    };
+
     try {
-      let currentVer = appVersion;
+      let currentVer = overrideCurrentVer || appVersion;
       if (isElectron && window.electronAPI?.checkForUpdates) {
         const res = await window.electronAPI.checkForUpdates();
         if (res?.currentVersion) {
@@ -8114,6 +8132,7 @@ const App = () => {
           if (res.hasUpdate) {
             setUpdateInfo(res);
             setUpdateStatusMsg(`พบเวอร์ชันใหม่ v${res.latestVersion}`);
+            maybeOpenPrompt(res);
           } else if (!silent) {
             setUpdateInfo(null);
             setUpdateStatusMsg(`เป็นเวอร์ชันล่าสุดแล้ว (v${currentVer})`);
@@ -8137,15 +8156,18 @@ const App = () => {
         const downloadUrl = exeAsset?.browser_download_url || '';
 
         if (isElectron && latestVer && isNewerVersion(latestVer, currentVer) && downloadUrl) {
-          setUpdateInfo({
+          const info = {
             success: true,
             currentVersion: currentVer,
             latestVersion: latestVer,
             hasUpdate: true,
             downloadUrl,
             releaseUrl: data.html_url || '',
-          });
+            releaseNotes: String(data.body || '').trim(),
+          };
+          setUpdateInfo(info);
           setUpdateStatusMsg(`พบเวอร์ชันใหม่ v${latestVer}`);
+          maybeOpenPrompt(info);
         } else if (!silent) {
           setUpdateInfo(null);
           setUpdateStatusMsg(
@@ -8165,6 +8187,17 @@ const App = () => {
     }
   };
 
+  const handleSkipThisVersion = () => {
+    if (updateInfo?.latestVersion) {
+      try {
+        localStorage.setItem('worktools_skipped_update_version', String(updateInfo.latestVersion));
+      } catch {
+        // ignore
+      }
+    }
+    setShowUpdateModal(false);
+  };
+
   const handleStartAutoUpdate = async () => {
     if (!updateInfo?.downloadUrl || !isElectron) return;
     setUpdatingProgress({ percent: 1, status: 'downloading' });
@@ -8178,10 +8211,22 @@ const App = () => {
 
   useEffect(() => {
     if (isElectron) {
-      window.electronAPI.getAppInfo?.().then((info) => {
-        if (info?.version) setAppVersion(info.version);
-      });
-      handleCheckUpdate(true);
+      let cancelled = false;
+      (async () => {
+        let detectedVer = null;
+        try {
+          const info = await window.electronAPI.getAppInfo?.();
+          if (!cancelled && info?.version) {
+            detectedVer = info.version;
+            setAppVersion(info.version);
+          }
+        } catch {
+          // ignore
+        }
+        if (!cancelled) {
+          handleCheckUpdate(true, detectedVer);
+        }
+      })();
 
       const unsubProgress = window.electronAPI.onUpdateProgress?.((data) => {
         setUpdatingProgress(data);
@@ -8196,6 +8241,7 @@ const App = () => {
       });
 
       return () => {
+        cancelled = true;
         if (typeof unsubProgress === 'function') unsubProgress();
         if (typeof unsubSnip === 'function') unsubSnip();
       };
@@ -8608,6 +8654,119 @@ const App = () => {
           setSidebarOpen(false);
         }}
       />
+
+      {/* Startup / Available App Update Confirmation Modal */}
+      {showUpdateModal && updateInfo?.hasUpdate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[2px] animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label="พบอัปเดตเวอร์ชันใหม่"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-gray-200 shadow-2xl overflow-hidden">
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl tool-tile-violet flex items-center justify-center shrink-0">
+                    <RefreshCw size={21} className={updatingProgress ? 'animate-spin' : ''} />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-gray-900">พบเวอร์ชันใหม่ของ WorkTools</h2>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      มีบิวด์ใหม่พร้อมให้ดาวน์โหลดและติดตั้งแล้ว
+                    </p>
+                  </div>
+                </div>
+                {!updatingProgress && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpdateModal(false)}
+                    className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100"
+                  >
+                    <X size={17} />
+                  </button>
+                )}
+              </div>
+
+              {/* Version Comparison */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200 flex items-center justify-center gap-3 text-sm font-mono">
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-gray-600 font-semibold">
+                  v{updateInfo.currentVersion || appVersion}
+                </span>
+                <ArrowRight size={16} className="text-indigo-500" />
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold shadow-sm">
+                  v{updateInfo.latestVersion}
+                </span>
+              </div>
+
+              {updateInfo.releaseNotes && (
+                <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 max-h-32 overflow-y-auto text-xs text-gray-600 whitespace-pre-wrap leading-relaxed">
+                  {updateInfo.releaseNotes}
+                </div>
+              )}
+
+              {updatingProgress ? (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-xs font-medium text-indigo-700">
+                    <span>{updateStatusMsg || 'กำลังดาวน์โหลดอัปเดต...'}</span>
+                    <span className="font-mono font-bold">{updatingProgress.percent}%</span>
+                  </div>
+                  <div className="w-full h-2.5 bg-gray-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-600 transition-all duration-200"
+                      style={{ width: `${updatingProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5 pt-1">
+                  {updateStatusMsg && updateStatusMsg.includes('ไม่สำเร็จ') && (
+                    <p className="text-xs text-red-600 text-center">{updateStatusMsg}</p>
+                  )}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowUpdateModal(false)}
+                      className="py-2.5 px-3 rounded-xl border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs sm:text-sm font-semibold transition-all"
+                    >
+                      ไม่อัปเดต (ไว้ทีหลัง)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartAutoUpdate}
+                      className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition-all flex items-center justify-center gap-1.5"
+                    >
+                      <Download size={15} />
+                      <span>อัปเดตทันที</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={handleSkipThisVersion}
+                      className="text-gray-400 hover:text-gray-600 hover:underline"
+                    >
+                      ข้ามเวอร์ชัน v{updateInfo.latestVersion} นี้
+                    </button>
+                    {updateInfo.releaseUrl && (
+                      <a
+                        href={updateInfo.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-indigo-600 hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>ดูรายละเอียด</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Download Completed Toast Notification */}
       {downloadToast && (
