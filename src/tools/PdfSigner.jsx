@@ -442,12 +442,19 @@ const PdfSigner = () => {
     if (customText === null) setTextInput('');
   };
 
+  const toThaiDigits = (str) =>
+    String(str).replace(/[0-9]/g, (d) => '๐๑๒๓๔๕๖๗๘๙'[Number(d)]);
+
   const addTodayDate = () => {
+    const thaiMonths = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+    ];
     const now = new Date();
-    const thaiYear = now.getFullYear() + 543;
-    const d = String(now.getDate()).padStart(2, '0');
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    handleAddTextStamp(`${d}/${m}/${thaiYear}`, false);
+    const day = toThaiDigits(now.getDate());
+    const month = thaiMonths[now.getMonth()];
+    const shortYear = toThaiDigits(String(now.getFullYear() + 543).slice(-2));
+    handleAddTextStamp(`${day} ${month}${shortYear}`, false);
   };
 
   // --- Drag & Resize on PDF Stage ---
