@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   Folder,
   PenTool,
+  FileEdit,
   LayoutTemplate,
   GitCompare,
   BookOpen,
@@ -69,6 +70,14 @@ export const TOOL_GROUPS = [
     icon: FileText,
     tileClass: 'tool-tile-rose',
     items: [
+      {
+        id: 'pdf_text_editor',
+        label: 'แก้ไขข้อความ PDF',
+        description: 'คลิกแก้คำผิด/ตัวเลขบนหน้า PDF ปิดทับข้อความเดิมอัตโนมัติ หรือเพิ่มข้อความกรอกฟอร์ม',
+        icon: FileEdit,
+        tileClass: 'tool-tile-rose',
+        keywords: ['edit', 'text', 'editor', 'replace', 'whiteout', 'form', 'pdf', 'แก้ข้อความ', 'แก้ไข pdf', 'แก้คำผิด', 'ปิดทับ', 'กรอกฟอร์ม'],
+      },
       {
         id: 'pdf_signer',
         label: 'เซ็นเอกสาร PDF',

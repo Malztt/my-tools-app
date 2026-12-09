@@ -46,6 +46,7 @@ const detectFileCategory = (files) => {
 
 const SUGGESTED_TOOLS_BY_TYPE = {
   pdf: [
+    'pdf_text_editor',
     'pdf_signer',
     'pdf_ai_summary',
     'pdf_merge',

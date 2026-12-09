@@ -28,6 +28,7 @@ import DuplicateFinder from './tools/DuplicateFinder';
 import BackgroundRemover from './tools/BackgroundRemover';
 import PrivacyBlur from './tools/PrivacyBlur';
 import PdfSigner from './tools/PdfSigner';
+import PdfTextEditor from './tools/PdfTextEditor';
 import ImageStitcherA4 from './tools/ImageStitcherA4';
 import TextDiff from './tools/TextDiff';
 import PdfAiSummary from './tools/PdfAiSummary';
@@ -8619,6 +8620,7 @@ const App = () => {
             {activeTab === 'pdf_protect' && <PdfProtect />}
             {activeTab === 'pdf_searchable' && <PdfSearchable />}
             {activeTab === 'pdf_watermark' && <PdfWatermark />}
+            {activeTab === 'pdf_text_editor' && <PdfTextEditor />}
             {activeTab === 'pdf_signer' && <PdfSigner />}
             {activeTab === 'pdf_ai_summary' && (
               <PdfAiSummary
