@@ -87,17 +87,59 @@ const cleanSignatureImage = (dataUrl, threshold = 215) =>
     img.src = dataUrl;
   });
 
-// Render Thai/Unicode text or stamp to a crisp transparent PNG for reliable PDF embedding
-const renderTextStampPng = (text, color = '#1e293b', fontSize = 42, isStamp = false) => {
+const SIGNER_FONTS = [
+  {
+    id: 'sarabun',
+    label: 'TH Sarabun PSK (เอกสารราชการ)',
+    family: '"THSarabunPSK", system-ui, -apple-system, sans-serif',
+  },
+  {
+    id: 'sans',
+    label: 'Sans-Serif (ทันสมัย / สะอาดตา)',
+    family: '"Sarabun", "Noto Sans Thai", system-ui, -apple-system, sans-serif',
+  },
+  {
+    id: 'serif',
+    label: 'Serif (ทางการ / มีหัว)',
+    family: '"Angsana New", "Cordia New", Georgia, "Times New Roman", serif',
+  },
+  {
+    id: 'cursive',
+    label: 'ลายมือ / ลายเซ็น (Cursive)',
+    family: '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", cursive',
+  },
+  {
+    id: 'mono',
+    label: 'Monospace (รหัส / ตัวเลข)',
+    family: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  },
+];
+
+// Render Thai/Unicode text or stamp to a crisp 3x DPI transparent PNG for reliable PDF embedding
+const renderTextStampPng = (
+  text,
+  {
+    color = '#1e293b',
+    fontSizePt = 16,
+    fontFamily = SIGNER_FONTS[0].family,
+    bold = false,
+    italic = false,
+    isStamp = false,
+  } = {}
+) => {
+  const scale = 3; // 3x DPI for crisp text on PDF
+  const pxSize = Math.max(8, Number(fontSizePt) || 16) * scale;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  const font = `${isStamp ? 'bold ' : ''}${fontSize}px "THSarabunPSK", system-ui, -apple-system, sans-serif`;
+  const weight = bold || isStamp ? 'bold ' : '';
+  const style = italic ? 'italic ' : '';
+  const font = `${style}${weight}${pxSize}px ${fontFamily}`;
   ctx.font = font;
   const lines = String(text || '').split('\n');
-  const lineH = Math.round(fontSize * 1.25);
-  const maxW = Math.max(80, ...lines.map((l) => Math.ceil(ctx.measureText(l).width)));
-  const padX = isStamp ? 24 : 14;
-  const padY = isStamp ? 16 : 10;
+  const lineH = Math.round(pxSize * 1.28);
+  const maxW = Math.max(40 * scale, ...lines.map((l) => Math.ceil(ctx.measureText(l).width)));
+  const padX = (isStamp ? 12 : 6) * scale;
+  const padY = (isStamp ? 8 : 4) * scale;
 
   canvas.width = maxW + padX * 2;
   canvas.height = lines.length * lineH + padY * 2;
@@ -108,8 +150,9 @@ const renderTextStampPng = (text, color = '#1e293b', fontSize = 42, isStamp = fa
 
   if (isStamp) {
     ctx.strokeStyle = color;
-    ctx.lineWidth = 4;
-    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.lineWidth = Math.max(2, Math.round(1.6 * scale));
+    const inset = ctx.lineWidth;
+    ctx.strokeRect(inset, inset, canvas.width - inset * 2, canvas.height - inset * 2);
   }
 
   lines.forEach((line, idx) => {
@@ -121,6 +164,8 @@ const renderTextStampPng = (text, color = '#1e293b', fontSize = 42, isStamp = fa
   return {
     dataUrl: canvas.toDataURL('image/png'),
     aspect: canvas.width / canvas.height,
+    ptWidth: canvas.width / scale,
+    ptHeight: canvas.height / scale,
   };
 };
 
@@ -154,6 +199,10 @@ const PdfSigner = () => {
   const [hasDrawing, setHasDrawing] = useState(false);
   const [textInput, setTextInput] = useState('');
   const [textColor, setTextColor] = useState('#1e293b');
+  const [textFontId, setTextFontId] = useState('sarabun');
+  const [textFontSize, setTextFontSize] = useState(16);
+  const [textBold, setTextBold] = useState(false);
+  const [textItalic, setTextItalic] = useState(false);
   const [isStampStyle, setIsStampStyle] = useState(false);
 
   // Placed items on PDF: { id, page, dataUrl, x, y, w, h } (normalized 0..1)
@@ -374,12 +423,22 @@ const PdfSigner = () => {
     reader.readAsDataURL(f);
   };
 
+  const activeFont = SIGNER_FONTS.find((f) => f.id === textFontId) || SIGNER_FONTS[0];
+
   const handleAddTextStamp = (customText = null, stamp = null) => {
     const txt = (customText ?? textInput).trim();
     if (!txt) return;
     const useStamp = stamp ?? isStampStyle;
-    const { dataUrl, aspect } = renderTextStampPng(txt, textColor, 40, useStamp);
-    placeItemOnPage(dataUrl, aspect, useStamp ? 0.24 : Math.min(0.35, 0.08 + txt.length * 0.012));
+    const { dataUrl, aspect, ptWidth } = renderTextStampPng(txt, {
+      color: textColor,
+      fontSizePt: textFontSize,
+      fontFamily: activeFont.family,
+      bold: textBold,
+      italic: textItalic,
+      isStamp: useStamp,
+    });
+    const exactWidthRatio = Math.min(0.85, Math.max(0.06, ptWidth / Math.max(100, pageDims.w)));
+    placeItemOnPage(dataUrl, aspect, exactWidthRatio);
     if (customText === null) setTextInput('');
   };
 
@@ -835,6 +894,124 @@ const PdfSigner = () => {
                       className="w-full p-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-indigo-500"
                     />
 
+                    {/* Font Family & Font Size Controls */}
+                    <div className="space-y-2.5 p-3 rounded-xl bg-gray-50 border border-gray-200">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                          แบบอักษร (Font)
+                        </label>
+                        <select
+                          value={textFontId}
+                          onChange={(e) => setTextFontId(e.target.value)}
+                          className="w-full p-2 rounded-lg border border-gray-200 bg-white text-xs font-medium outline-none focus:border-indigo-500"
+                        >
+                          {SIGNER_FONTS.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-semibold text-gray-600">
+                            ขนาดตัวอักษร (pt)
+                          </label>
+                          <div className="flex items-center gap-1">
+                            {[12, 14, 16, 20, 28].map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => setTextFontSize(sz)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border transition-colors ${
+                                  textFontSize === sz
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                            <input
+                              type="number"
+                              min="8"
+                              max="72"
+                              value={textFontSize}
+                              onChange={(e) =>
+                                setTextFontSize(Math.max(8, Math.min(72, Number(e.target.value) || 16)))
+                              }
+                              className="w-12 px-1.5 py-0.5 rounded border border-gray-200 bg-white text-xs font-mono text-center outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="8"
+                          max="48"
+                          value={Math.min(48, textFontSize)}
+                          onChange={(e) => setTextFontSize(Number(e.target.value))}
+                          className="w-full accent-indigo-600"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setTextBold((b) => !b)}
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors ${
+                              textBold
+                                ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
+                                : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-100'
+                            }`}
+                          >
+                            B ตัวหนา
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTextItalic((i) => !i)}
+                            className={`px-2.5 py-1 rounded-lg border text-xs italic font-medium transition-colors ${
+                              textItalic
+                                ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
+                                : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-100'
+                            }`}
+                          >
+                            I ตัวเอียง
+                          </button>
+                        </div>
+
+                        <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isStampStyle}
+                            onChange={(e) => setIsStampStyle(e.target.checked)}
+                            className="accent-indigo-600"
+                          />
+                          <span>กรอบตราประทับ</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Live Font Preview */}
+                    <div className="p-3 rounded-xl border border-dashed border-gray-300 bg-white min-h-[48px] flex items-center justify-center overflow-hidden">
+                      <span
+                        className={`whitespace-pre-wrap text-center leading-tight ${
+                          isStampStyle ? 'px-3 py-1 border-2' : ''
+                        }`}
+                        style={{
+                          fontFamily: activeFont.family,
+                          fontSize: `${Math.min(36, Math.max(12, textFontSize))}px`,
+                          fontWeight: textBold || isStampStyle ? 'bold' : 'normal',
+                          fontStyle: textItalic ? 'italic' : 'normal',
+                          color: textColor,
+                          borderColor: textColor,
+                        }}
+                      >
+                        {textInput.trim() || '(ตัวอย่างข้อความ / ลายเซ็น)'}
+                      </span>
+                    </div>
+
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         {['#1e293b', '#1d4ed8', '#dc2626'].map((c) => (
@@ -848,15 +1025,6 @@ const PdfSigner = () => {
                             }`}
                           />
                         ))}
-                        <label className="flex items-center gap-1.5 text-xs text-gray-600 ml-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={isStampStyle}
-                            onChange={(e) => setIsStampStyle(e.target.checked)}
-                            className="accent-indigo-600"
-                          />
-                          <span>กรอบตราประทับ</span>
-                        </label>
                       </div>
 
                       <button
