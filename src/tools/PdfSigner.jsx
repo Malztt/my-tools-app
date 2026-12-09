@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjs from 'pdfjs-dist';
+import { loadEditablePdfDoc } from './pdfSafeLoad';
 import {
   PenTool,
   Upload,
@@ -357,7 +357,11 @@ const PdfSigner = () => {
       setSelectedId(null);
       await renderPage(pdfProxy, 1);
     } catch (err) {
-      setStatusMsg('เปิดไฟล์ PDF ไม่ได้: ' + err.message);
+      if (err?.name === 'PasswordException') {
+        setStatusMsg('ไฟล์ PDF นี้ล็อกรหัสผ่านไว้ กรุณาใช้เครื่องมือ "ล็อก/ปลดล็อก PDF" เพื่อปลดล็อกก่อนครับ');
+      } else {
+        setStatusMsg('เปิดไฟล์ PDF ไม่ได้: ' + err.message);
+      }
     }
   };
 
@@ -645,7 +649,7 @@ const PdfSigner = () => {
     setExporting(true);
     setStatusMsg('');
     try {
-      const pdfDoc = await PDFDocument.load(pdfBytes);
+      const { pdfDoc, usedFallback } = await loadEditablePdfDoc(pdfBytes, pdfDocProxyRef.current);
       pdfDoc.registerFontkit(fontkit);
       const pages = pdfDoc.getPages();
 
@@ -671,7 +675,11 @@ const PdfSigner = () => {
       const blob = new Blob([outBytes], { type: 'application/pdf' });
       const baseName = (pdfFile?.name || 'document').replace(/\.pdf$/i, '');
       saveAs(blob, `${baseName}-signed.pdf`);
-      setStatusMsg('บันทึกเอกสาร PDF ที่เซ็นแล้วเรียบร้อย!');
+      setStatusMsg(
+        usedFallback
+          ? 'บันทึกเอกสาร PDF ที่เซ็นแล้วเรียบร้อย (แปลงโครงสร้างไฟล์ที่เข้ารหัส/หมุนหน้าให้อัตโนมัติ)'
+          : 'บันทึกเอกสาร PDF ที่เซ็นแล้วเรียบร้อย!'
+      );
     } catch (err) {
       setStatusMsg('ส่งออก PDF ไม่สำเร็จ: ' + err.message);
     } finally {
@@ -725,23 +733,30 @@ const PdfSigner = () => {
       />
 
       {!pdfFile ? (
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            const f = e.dataTransfer.files?.[0];
-            if (f) handlePdfUpload(f);
-          }}
-          className="bg-white p-12 rounded-2xl shadow-sm border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50/60 transition-all cursor-pointer text-center space-y-4"
-        >
-          <div className="w-16 h-16 rounded-2xl tool-tile-rose mx-auto flex items-center justify-center">
-            <Upload size={30} />
+        <div className="space-y-3">
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer.files?.[0];
+              if (f) handlePdfUpload(f);
+            }}
+            className="bg-white p-12 rounded-2xl shadow-sm border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50/60 transition-all cursor-pointer text-center space-y-4"
+          >
+            <div className="w-16 h-16 rounded-2xl tool-tile-rose mx-auto flex items-center justify-center">
+              <Upload size={30} />
+            </div>
+            <div>
+              <p className="font-semibold text-gray-800 text-base">คลิกเพื่อเลือกไฟล์ PDF หรือลากไฟล์มาวางที่นี่</p>
+              <p className="text-xs text-gray-500 mt-1">รองรับเอกสาร PDF ทุกขนาด สามารถวางลายเซ็นได้หลายหน้า</p>
+            </div>
           </div>
-          <div>
-            <p className="font-semibold text-gray-800 text-base">คลิกเพื่อเลือกไฟล์ PDF หรือลากไฟล์มาวางที่นี่</p>
-            <p className="text-xs text-gray-500 mt-1">รองรับเอกสาร PDF ทุกขนาด สามารถวางลายเซ็นได้หลายหน้า</p>
-          </div>
+          {statusMsg && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs text-center">
+              {statusMsg}
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

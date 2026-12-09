@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { rgb } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
+import { loadEditablePdfDoc } from './pdfSafeLoad';
 import {
   FileEdit,
   Upload,
@@ -266,6 +267,9 @@ const PdfTextEditor = () => {
       const textContent = await page.getTextContent();
       const boxes = extractClickableTextBoxes(textContent, baseViewport);
       setDetectedBoxes(boxes);
+      if (boxes.length === 0) {
+        setToolMode('cover_draw');
+      }
     } catch (err) {
       setStatusMsg('โหลดหน้า PDF ไม่สำเร็จ: ' + err.message);
     } finally {
@@ -286,9 +290,14 @@ const PdfTextEditor = () => {
       setCurrentPage(1);
       setEdits([]);
       setSelectedId(null);
+      setToolMode('edit_existing');
       await renderPage(proxy, 1);
     } catch (err) {
-      setStatusMsg('เปิดไฟล์ PDF ไม่ได้: ' + err.message);
+      if (err?.name === 'PasswordException') {
+        setStatusMsg('ไฟล์ PDF นี้ล็อกรหัสผ่านไว้ กรุณาใช้เครื่องมือ "ล็อก/ปลดล็อก PDF" เพื่อปลดล็อกก่อนครับ');
+      } else {
+        setStatusMsg('เปิดไฟล์ PDF ไม่ได้: ' + err.message);
+      }
     }
   };
 
@@ -526,7 +535,7 @@ const PdfTextEditor = () => {
     setExporting(true);
     setStatusMsg('');
     try {
-      const pdfDoc = await PDFDocument.load(pdfBytes);
+      const { pdfDoc, usedFallback } = await loadEditablePdfDoc(pdfBytes, pdfProxyRef.current);
       const pages = pdfDoc.getPages();
 
       for (const ed of edits) {
@@ -576,7 +585,11 @@ const PdfTextEditor = () => {
       const outBytes = await pdfDoc.save();
       const baseName = (pdfFile?.name || 'document').replace(/\.pdf$/i, '');
       saveAs(new Blob([outBytes], { type: 'application/pdf' }), `${baseName}-edited.pdf`);
-      setStatusMsg('บันทึกไฟล์ PDF ที่แก้ไขแล้วเรียบร้อย!');
+      setStatusMsg(
+        usedFallback
+          ? 'บันทึกไฟล์ PDF เรียบร้อย (แปลงโครงสร้างไฟล์ที่เข้ารหัส/หมุนหน้าให้อัตโนมัติ)'
+          : 'บันทึกไฟล์ PDF ที่แก้ไขแล้วเรียบร้อย!'
+      );
     } catch (err) {
       setStatusMsg('ส่งออก PDF ไม่สำเร็จ: ' + err.message);
     } finally {
@@ -630,23 +643,30 @@ const PdfTextEditor = () => {
       />
 
       {!pdfFile ? (
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            const f = e.dataTransfer.files?.[0];
-            if (f) handlePdfUpload(f);
-          }}
-          className="bg-white p-12 rounded-2xl shadow-sm border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50/60 transition-all cursor-pointer text-center space-y-4"
-        >
-          <div className="w-16 h-16 rounded-2xl tool-tile-rose mx-auto flex items-center justify-center">
-            <Upload size={30} />
+        <div className="space-y-3">
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer.files?.[0];
+              if (f) handlePdfUpload(f);
+            }}
+            className="bg-white p-12 rounded-2xl shadow-sm border-2 border-dashed border-gray-300 hover:border-indigo-400 hover:bg-gray-50/60 transition-all cursor-pointer text-center space-y-4"
+          >
+            <div className="w-16 h-16 rounded-2xl tool-tile-rose mx-auto flex items-center justify-center">
+              <Upload size={30} />
+            </div>
+            <div>
+              <p className="font-semibold text-gray-800 text-base">คลิกเลือกไฟล์ PDF หรือลากไฟล์มาวางที่นี่</p>
+              <p className="text-xs text-gray-500 mt-1">ระบบจะตรวจจับกล่องข้อความบนหน้า PDF ให้คลิกแก้ได้ทันที</p>
+            </div>
           </div>
-          <div>
-            <p className="font-semibold text-gray-800 text-base">คลิกเลือกไฟล์ PDF หรือลากไฟล์มาวางที่นี่</p>
-            <p className="text-xs text-gray-500 mt-1">ระบบจะตรวจจับกล่องข้อความบนหน้า PDF ให้คลิกแก้ได้ทันที</p>
-          </div>
+          {statusMsg && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs text-center">
+              {statusMsg}
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
