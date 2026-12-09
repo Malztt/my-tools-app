@@ -18,10 +18,14 @@ import {
   Check,
   Stamp,
   Loader2,
+  Layers,
+  BookmarkPlus,
+  Ungroup,
 } from 'lucide-react';
 import { downloadBlob as saveAs } from '../downloadManager';
 
 const SAVED_SIGS_KEY = 'worktools_saved_signatures_v1';
+const SAVED_PRESETS_KEY = 'worktools_signer_group_presets_v1';
 
 const formatSize = (bytes) => {
   if (!bytes) return '0 Bytes';
@@ -192,6 +196,23 @@ const PdfSigner = () => {
     return [];
   });
 
+  // Saved group presets (localStorage)
+  const [savedPresets, setSavedPresets] = useState(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_PRESETS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [presetName, setPresetName] = useState('');
+  const [showPresetForm, setShowPresetForm] = useState(false);
+  const [moveAsGroup, setMoveAsGroup] = useState(true);
+
   // Signature creator panel
   const [creatorTab, setCreatorTab] = useState('draw'); // draw, upload, text
   const [penColor, setPenColor] = useState('#1d4ed8'); // blue ink default
@@ -227,6 +248,74 @@ const PdfSigner = () => {
     } catch {
       // ignore quota errors
     }
+  };
+
+  const persistSavedPresets = (next) => {
+    setSavedPresets(next);
+    try {
+      localStorage.setItem(SAVED_PRESETS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  const handleSaveGroupPreset = () => {
+    const pageItems = placements.filter((p) => p.page === currentPage);
+    if (pageItems.length === 0) return;
+
+    const minX = Math.min(...pageItems.map((p) => p.x));
+    const minY = Math.min(...pageItems.map((p) => p.y));
+    const maxX = Math.max(...pageItems.map((p) => p.x + p.w));
+    const maxY = Math.max(...pageItems.map((p) => p.y + p.h));
+
+    const name = presetName.trim() || `ชุดพรีเซต #${savedPresets.length + 1}`;
+    const preset = {
+      id: `preset_${Date.now()}`,
+      name,
+      bboxW: Math.max(0.05, maxX - minX),
+      bboxH: Math.max(0.05, maxY - minY),
+      items: pageItems.map((p) => ({
+        dataUrl: p.dataUrl,
+        relX: p.x - minX,
+        relY: p.y - minY,
+        w: p.w,
+        h: p.h,
+      })),
+    };
+
+    persistSavedPresets([preset, ...savedPresets].slice(0, 12));
+    setPresetName('');
+    setShowPresetForm(false);
+    setStatusMsg(`บันทึกชุดพรีเซต "${name}" (${pageItems.length} ชิ้น) เรียบร้อย!`);
+  };
+
+  const handleApplyGroupPreset = (preset) => {
+    if (!preset?.items?.length) return;
+    const groupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const originX = Math.min(Math.max(0.04, 0.5 - (preset.bboxW || 0.25) / 2), Math.max(0.04, 0.96 - (preset.bboxW || 0.25)));
+    const originY = Math.min(Math.max(0.04, 0.68 - (preset.bboxH || 0.2) / 2), Math.max(0.04, 0.96 - (preset.bboxH || 0.2)));
+
+    const newItems = preset.items.map((it, idx) => ({
+      id: `sig_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      page: currentPage,
+      groupId,
+      dataUrl: it.dataUrl,
+      x: Math.min(1 - it.w, Math.max(0, originX + it.relX)),
+      y: Math.min(1 - it.h, Math.max(0, originY + it.relY)),
+      w: it.w,
+      h: it.h,
+    }));
+
+    setPlacements((prev) => [...prev, ...newItems]);
+    setSelectedId(newItems[0]?.id || null);
+    setMoveAsGroup(true);
+  };
+
+  const handleUngroupSelected = (groupId) => {
+    if (!groupId) return;
+    setPlacements((prev) =>
+      prev.map((p) => (p.groupId === groupId ? { ...p, groupId: undefined } : p))
+    );
   };
 
   // Render active PDF page preview
@@ -473,11 +562,20 @@ const PdfSigner = () => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setSelectedId(item.id);
+
+    const groupSnapshots =
+      mode === 'move' && moveAsGroup && item.groupId
+        ? placements
+            .filter((p) => p.page === item.page && p.groupId === item.groupId)
+            .map((p) => ({ id: p.id, x: p.x, y: p.y, w: p.w, h: p.h }))
+        : null;
+
     setDragState({
       id: item.id,
       mode,
       startPt: getNormStagePt(e),
       startItem: { ...item },
+      groupSnapshots,
     });
   };
 
@@ -488,6 +586,30 @@ const PdfSigner = () => {
     const dx = pt.x - dragState.startPt.x;
     const dy = pt.y - dragState.startPt.y;
     const si = dragState.startItem;
+
+    if (dragState.mode === 'move' && dragState.groupSnapshots && dragState.groupSnapshots.length > 1) {
+      const minX = Math.min(...dragState.groupSnapshots.map((g) => g.x));
+      const minY = Math.min(...dragState.groupSnapshots.map((g) => g.y));
+      const maxX = Math.max(...dragState.groupSnapshots.map((g) => g.x + g.w));
+      const maxY = Math.max(...dragState.groupSnapshots.map((g) => g.y + g.h));
+
+      const clampedDx = Math.min(1 - maxX, Math.max(-minX, dx));
+      const clampedDy = Math.min(1 - maxY, Math.max(-minY, dy));
+      const snapMap = new Map(dragState.groupSnapshots.map((g) => [g.id, g]));
+
+      setPlacements((prev) =>
+        prev.map((item) => {
+          const snap = snapMap.get(item.id);
+          if (!snap) return item;
+          return {
+            ...item,
+            x: snap.x + clampedDx,
+            y: snap.y + clampedDy,
+          };
+        })
+      );
+      return;
+    }
 
     setPlacements((prev) =>
       prev.map((item) => {
@@ -558,6 +680,8 @@ const PdfSigner = () => {
   };
 
   const currentPagePlacements = placements.filter((p) => p.page === currentPage);
+  const selectedItem = placements.find((p) => p.id === selectedId) || null;
+  const selectedGroupId = selectedItem?.groupId || null;
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 animate-fade-in">
@@ -686,6 +810,7 @@ const PdfSigner = () => {
 
                   {currentPagePlacements.map((item) => {
                     const isSel = selectedId === item.id;
+                    const inSelectedGroup = Boolean(selectedGroupId && item.groupId === selectedGroupId);
                     return (
                       <div
                         key={item.id}
@@ -703,6 +828,8 @@ const PdfSigner = () => {
                         className={`absolute cursor-move group ${
                           isSel
                             ? 'ring-2 ring-indigo-500 bg-indigo-500/5'
+                            : inSelectedGroup && moveAsGroup
+                            ? 'ring-1 ring-dashed ring-indigo-400 bg-indigo-500/5'
                             : 'hover:ring-1 hover:ring-indigo-400/70'
                         }`}
                       >
@@ -739,9 +866,34 @@ const PdfSigner = () => {
                   })}
                 </div>
               )}
-              <p className="text-[11px] text-slate-300 mt-3">
-                คลิกลายเซ็นเพื่อลากย้ายตำแหน่ง หรือดึงมุมขวาล่างเพื่อปรับขนาด
-              </p>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+                <p className="text-[11px] text-slate-300">
+                  คลิกลายเซ็นเพื่อลากย้ายตำแหน่ง หรือดึงมุมขวาล่างเพื่อปรับขนาด
+                </p>
+                {selectedGroupId && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-700/90 border border-slate-600 text-[11px] text-slate-100"
+                  >
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={moveAsGroup}
+                        onChange={(e) => setMoveAsGroup(e.target.checked)}
+                        className="accent-indigo-400"
+                      />
+                      <span>ย้ายทั้งกลุ่มพร้อมกัน</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleUngroupSelected(selectedGroupId)}
+                      className="text-amber-300 hover:underline flex items-center gap-0.5 pl-1 border-l border-slate-500"
+                    >
+                      <Ungroup size={11} /> แยกกลุ่ม
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1046,6 +1198,89 @@ const PdfSigner = () => {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Custom Group Presets Library */}
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                  <Layers size={14} className="text-indigo-600" />
+                  <span>ชุดพรีเซตของฉัน ({savedPresets.length})</span>
+                </h3>
+                <button
+                  type="button"
+                  disabled={currentPagePlacements.length === 0}
+                  onClick={() => setShowPresetForm((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 text-indigo-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                >
+                  <BookmarkPlus size={12} />
+                  <span>บันทึกหน้านี้ ({currentPagePlacements.length} ชิ้น)</span>
+                </button>
+              </div>
+
+              {showPresetForm && currentPagePlacements.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200 flex items-center gap-2 animate-fade-in">
+                  <input
+                    type="text"
+                    value={presetName}
+                    onChange={(e) => setPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveGroupPreset();
+                    }}
+                    placeholder="ตั้งชื่อชุด เช่น ชุดเซ็นสำเนาถูกต้อง..."
+                    className="flex-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveGroupPreset}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0"
+                  >
+                    บันทึก
+                  </button>
+                </div>
+              )}
+
+              {savedPresets.length === 0 ? (
+                <p className="text-xs text-gray-400 text-center py-3">
+                  จัดวางลายเซ็น + ชื่อ + วันที่ บนหน้า PDF ให้เรียบร้อย แล้วกด &ldquo;บันทึกหน้านี้&rdquo; เพื่อเก็บไว้กดวางทั้งชุดในคลิกเดียว
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                  {savedPresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      onClick={() => handleApplyGroupPreset(preset)}
+                      className="group flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-gray-200 hover:border-indigo-400 hover:bg-indigo-50/40 cursor-pointer transition-all"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg tool-tile-violet flex items-center justify-center shrink-0">
+                          <Layers size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-gray-800 truncate group-hover:text-indigo-700">
+                            {preset.name}
+                          </div>
+                          <div className="text-[10px] text-gray-400">
+                            {preset.items.length} ชิ้น • คลิกเพื่อวางทั้งชุดลงหน้านี้
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          persistSavedPresets(savedPresets.filter((p) => p.id !== preset.id));
+                        }}
+                        title="ลบพรีเซตนี้"
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 opacity-70 group-hover:opacity-100 transition-all shrink-0"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Saved Signatures Library */}
