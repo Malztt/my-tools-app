@@ -472,8 +472,10 @@ export default function PdfSearchable() {
         `กำลังโหลดโมเดล ${isBest ? 'Best (แม่นยำสูง)' : 'Fast (เร็ว)'} (${tessLang}) ครั้งแรกอาจใช้เวลาสักครู่...`
       );
       const Tesseract = await import('tesseract.js');
+      // Use non-SIMD LSTM core to avoid tesseract.js-core v7 SIMD bug (missing DotProductSSE on float32 4.0.0_best models)
       tessWorker = await Tesseract.createWorker(tessLang, 1, {
         langPath,
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/tesseract-core-lstm.wasm.js',
         logger: (m) => {
           if (m.status === 'loading language traineddata' || m.status === 'initializing api') {
             setProgressMsg(
