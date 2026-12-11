@@ -6279,7 +6279,7 @@ const PdfWatermark = () => {
     try {
       const pdfDoc = await PDFDocument.load(pdfBuffer.slice(0));
       pdfDoc.registerFontkit(fontkit);
-      const fontBytes = await fetch('./THSarabunPSK.ttf').then((res) => res.arrayBuffer());
+      const fontBytes = await fetch('./fonts/thsarabun/THSarabun.ttf').then((res) => res.arrayBuffer());
       const customFont = await pdfDoc.embedFont(fontBytes);
 
       // Pre-embed all image stamps once

@@ -614,8 +614,8 @@ export default function PdfSearchable() {
       const { pdfDoc } = await loadEditablePdfDoc(pdfBuffer.slice(0), pdfDocJs);
       pdfDoc.registerFontkit(fontkit);
 
-      const fontRes = await fetch('./THSarabunPSK.ttf');
-      if (!fontRes.ok) throw new Error('ไม่พบไฟล์ฟอนต์ภาษาไทย THSarabunPSK.ttf');
+      const fontRes = await fetch('./fonts/thsarabun/THSarabun.ttf');
+      if (!fontRes.ok) throw new Error('ไม่พบไฟล์ฟอนต์ภาษาไทย THSarabun.ttf');
       const fontBytes = await fontRes.arrayBuffer();
       const customFont = await pdfDoc.embedFont(fontBytes);
 
