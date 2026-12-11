@@ -280,6 +280,7 @@ const PdfSigner = () => {
         relY: p.y - minY,
         w: p.w,
         h: p.h,
+        ...(p.textMeta ? { textMeta: p.textMeta } : {}),
       })),
     };
 
@@ -304,6 +305,7 @@ const PdfSigner = () => {
       y: Math.min(1 - it.h, Math.max(0, originY + it.relY)),
       w: it.w,
       h: it.h,
+      ...(it.textMeta ? { textMeta: { ...it.textMeta } } : {}),
     }));
 
     setPlacements((prev) => [...prev, ...newItems]);
@@ -456,10 +458,10 @@ const PdfSigner = () => {
     return { dataUrl: out.toDataURL('image/png'), aspect: sw / sh };
   };
 
-  const placeItemOnPage = (dataUrl, aspect = 2.4, defaultWidthRatio = 0.24) => {
+  const placeItemOnPage = (dataUrl, aspect = 2.4, defaultWidthRatio = 0.24, extra = {}) => {
     const pageAspect = pageDims.w / pageDims.h;
-    const w = Math.min(0.6, Math.max(0.08, defaultWidthRatio));
-    const h = Math.min(0.4, (w * pageAspect) / Math.max(0.3, aspect));
+    const w = Math.min(0.85, Math.max(0.06, defaultWidthRatio));
+    const h = Math.min(0.45, (w * pageAspect) / Math.max(0.25, aspect));
     const id = `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const nextItem = {
       id,
@@ -469,9 +471,11 @@ const PdfSigner = () => {
       y: Math.max(0.05, 0.7 - h / 2),
       w,
       h,
+      ...extra,
     };
     setPlacements((prev) => [...prev, nextItem]);
     setSelectedId(id);
+    return nextItem;
   };
 
   const handleUseDrawnSig = (saveToLibrary = false) => {
@@ -518,21 +522,95 @@ const PdfSigner = () => {
 
   const activeFont = SIGNER_FONTS.find((f) => f.id === textFontId) || SIGNER_FONTS[0];
 
+  const syncTextControlsFromMeta = (meta) => {
+    if (!meta) return;
+    setTextInput(meta.text ?? '');
+    setTextColor(meta.color ?? '#1e293b');
+    setTextFontId(meta.fontId ?? 'sarabun');
+    setTextFontSize(meta.fontSizePt ?? 16);
+    setTextBold(Boolean(meta.bold));
+    setTextItalic(Boolean(meta.italic));
+    setIsStampStyle(Boolean(meta.isStamp));
+  };
+
+  const selectPlacement = (item) => {
+    if (!item) {
+      setSelectedId(null);
+      return;
+    }
+    setSelectedId(item.id);
+    if (item.textMeta) {
+      setCreatorTab('text');
+      syncTextControlsFromMeta(item.textMeta);
+    }
+  };
+
+  const updateSelectedTextPlacement = (patch) => {
+    if (!selectedId) return;
+    setPlacements((prev) =>
+      prev.map((item) => {
+        if (item.id !== selectedId || !item.textMeta) return item;
+        const nextMeta = { ...item.textMeta, ...patch };
+        if (!String(nextMeta.text || '').trim()) {
+          return { ...item, textMeta: nextMeta };
+        }
+        const fontObj = SIGNER_FONTS.find((f) => f.id === nextMeta.fontId) || SIGNER_FONTS[0];
+        const { dataUrl, aspect, ptWidth } = renderTextStampPng(nextMeta.text, {
+          color: nextMeta.color,
+          fontSizePt: nextMeta.fontSizePt,
+          fontFamily: fontObj.family,
+          bold: nextMeta.bold,
+          italic: nextMeta.italic,
+          isStamp: nextMeta.isStamp,
+        });
+
+        const onlyColorChanged =
+          Object.keys(patch).length === 1 && Object.prototype.hasOwnProperty.call(patch, 'color');
+
+        if (onlyColorChanged) {
+          return { ...item, dataUrl, textMeta: nextMeta };
+        }
+
+        const pageAspect = pageDims.w / Math.max(1, pageDims.h);
+        const nextW = Math.min(0.85, Math.max(0.06, ptWidth / Math.max(100, pageDims.w)));
+        const nextH = Math.min(0.45, (nextW * pageAspect) / Math.max(0.25, aspect));
+        return {
+          ...item,
+          dataUrl,
+          w: nextW,
+          h: nextH,
+          x: Math.min(1 - nextW, Math.max(0, item.x)),
+          y: Math.min(1 - nextH, Math.max(0, item.y)),
+          textMeta: nextMeta,
+        };
+      })
+    );
+  };
+
   const handleAddTextStamp = (customText = null, stamp = null) => {
     const txt = (customText ?? textInput).trim();
     if (!txt) return;
     const useStamp = stamp ?? isStampStyle;
-    const { dataUrl, aspect, ptWidth } = renderTextStampPng(txt, {
+    const textMeta = {
+      text: txt,
       color: textColor,
+      fontId: textFontId,
       fontSizePt: textFontSize,
-      fontFamily: activeFont.family,
       bold: textBold,
       italic: textItalic,
       isStamp: useStamp,
+    };
+    const { dataUrl, aspect, ptWidth } = renderTextStampPng(txt, {
+      color: textMeta.color,
+      fontSizePt: textMeta.fontSizePt,
+      fontFamily: activeFont.family,
+      bold: textMeta.bold,
+      italic: textMeta.italic,
+      isStamp: textMeta.isStamp,
     });
     const exactWidthRatio = Math.min(0.85, Math.max(0.06, ptWidth / Math.max(100, pageDims.w)));
-    placeItemOnPage(dataUrl, aspect, exactWidthRatio);
-    if (customText === null) setTextInput('');
+    placeItemOnPage(dataUrl, aspect, exactWidthRatio, { textMeta });
+    syncTextControlsFromMeta(textMeta);
   };
 
   const toThaiDigits = (str) =>
@@ -565,7 +643,7 @@ const PdfSigner = () => {
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    setSelectedId(item.id);
+    selectPlacement(item);
 
     const groupSnapshots =
       mode === 'move' && moveAsGroup && item.groupId
@@ -615,6 +693,27 @@ const PdfSigner = () => {
       return;
     }
 
+    if (dragState.mode === 'resize' && si.textMeta) {
+      const ratio = si.h / Math.max(0.01, si.w);
+      const nextW = Math.min(1 - si.x, Math.max(0.05, si.w + dx));
+      const nextH = Math.min(1 - si.y, nextW * ratio);
+      const scaleFactor = nextW / Math.max(0.01, si.w);
+      const nextFontSizePt = Math.max(8, Math.min(72, Math.round((si.textMeta.fontSizePt || 16) * scaleFactor)));
+      setTextFontSize(nextFontSizePt);
+      setPlacements((prev) =>
+        prev.map((item) => {
+          if (item.id !== dragState.id) return item;
+          return {
+            ...item,
+            w: nextW,
+            h: nextH,
+            textMeta: item.textMeta ? { ...item.textMeta, fontSizePt: nextFontSizePt } : item.textMeta,
+          };
+        })
+      );
+      return;
+    }
+
     setPlacements((prev) =>
       prev.map((item) => {
         if (item.id !== dragState.id) return item;
@@ -635,6 +734,36 @@ const PdfSigner = () => {
   };
 
   const endItemDrag = () => {
+    if (dragState?.mode === 'resize' && dragState.startItem?.textMeta) {
+      const targetId = dragState.id;
+      setPlacements((prev) =>
+        prev.map((item) => {
+          if (item.id !== targetId || !item.textMeta || !String(item.textMeta.text || '').trim()) {
+            return item;
+          }
+          const fontObj = SIGNER_FONTS.find((f) => f.id === item.textMeta.fontId) || SIGNER_FONTS[0];
+          const { dataUrl, aspect, ptWidth } = renderTextStampPng(item.textMeta.text, {
+            color: item.textMeta.color,
+            fontSizePt: item.textMeta.fontSizePt,
+            fontFamily: fontObj.family,
+            bold: item.textMeta.bold,
+            italic: item.textMeta.italic,
+            isStamp: item.textMeta.isStamp,
+          });
+          const pageAspect = pageDims.w / Math.max(1, pageDims.h);
+          const exactW = Math.min(0.85, Math.max(0.05, ptWidth / Math.max(100, pageDims.w)));
+          const exactH = Math.min(0.45, (exactW * pageAspect) / Math.max(0.25, aspect));
+          return {
+            ...item,
+            dataUrl,
+            w: exactW,
+            h: exactH,
+            x: Math.min(1 - exactW, Math.max(0, item.x)),
+            y: Math.min(1 - exactH, Math.max(0, item.y)),
+          };
+        })
+      );
+    }
     setDragState(null);
   };
 
@@ -689,6 +818,7 @@ const PdfSigner = () => {
 
   const currentPagePlacements = placements.filter((p) => p.page === currentPage);
   const selectedItem = placements.find((p) => p.id === selectedId) || null;
+  const selectedTextItem = selectedItem?.textMeta ? selectedItem : null;
   const selectedGroupId = selectedItem?.groupId || null;
 
   return (
@@ -832,7 +962,7 @@ const PdfSigner = () => {
                         onPointerDown={(e) => startItemDrag(e, item, 'move')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedId(item.id);
+                          selectPlacement(item);
                         }}
                         style={{
                           left: `${item.x * 100}%`,
@@ -857,6 +987,11 @@ const PdfSigner = () => {
 
                         {isSel && (
                           <>
+                            {item.textMeta && (
+                              <div className="absolute -top-6 left-0 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-mono font-semibold shadow whitespace-nowrap pointer-events-none">
+                                {item.textMeta.fontSizePt} pt
+                              </div>
+                            )}
                             <button
                               type="button"
                               onPointerDown={(e) => e.stopPropagation()}
@@ -1043,6 +1178,24 @@ const PdfSigner = () => {
 
                 {creatorTab === 'text' && (
                   <div className="space-y-3">
+                    {selectedTextItem && (
+                      <div className="px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-indigo-700">
+                          กำลังแก้ไขข้อความที่เลือกบน PDF (ปรับแล้วเปลี่ยนทันที)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedId(null);
+                            setTextInput('');
+                          }}
+                          className="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-700 shrink-0"
+                        >
+                          + เพิ่มอันใหม่
+                        </button>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
@@ -1063,7 +1216,11 @@ const PdfSigner = () => {
                     <textarea
                       rows={2}
                       value={textInput}
-                      onChange={(e) => setTextInput(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTextInput(val);
+                        if (selectedTextItem) updateSelectedTextPlacement({ text: val });
+                      }}
                       placeholder="พิมพ์ชื่อในวงเล็บ เช่น (นายสมชาย ใจดี) หรือข้อความที่ต้องการ..."
                       className="w-full p-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-indigo-500"
                     />
@@ -1076,7 +1233,11 @@ const PdfSigner = () => {
                         </label>
                         <select
                           value={textFontId}
-                          onChange={(e) => setTextFontId(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTextFontId(val);
+                            if (selectedTextItem) updateSelectedTextPlacement({ fontId: val });
+                          }}
                           className="w-full p-2 rounded-lg border border-gray-200 bg-white text-xs font-medium outline-none focus:border-indigo-500"
                         >
                           {SIGNER_FONTS.map((f) => (
@@ -1097,7 +1258,10 @@ const PdfSigner = () => {
                               <button
                                 key={sz}
                                 type="button"
-                                onClick={() => setTextFontSize(sz)}
+                                onClick={() => {
+                                  setTextFontSize(sz);
+                                  if (selectedTextItem) updateSelectedTextPlacement({ fontSizePt: sz });
+                                }}
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border transition-colors ${
                                   textFontSize === sz
                                     ? 'bg-indigo-600 text-white border-indigo-600'
@@ -1112,9 +1276,11 @@ const PdfSigner = () => {
                               min="8"
                               max="72"
                               value={textFontSize}
-                              onChange={(e) =>
-                                setTextFontSize(Math.max(8, Math.min(72, Number(e.target.value) || 16)))
-                              }
+                              onChange={(e) => {
+                                const sz = Math.max(8, Math.min(72, Number(e.target.value) || 16));
+                                setTextFontSize(sz);
+                                if (selectedTextItem) updateSelectedTextPlacement({ fontSizePt: sz });
+                              }}
                               className="w-12 px-1.5 py-0.5 rounded border border-gray-200 bg-white text-xs font-mono text-center outline-none focus:border-indigo-500"
                             />
                           </div>
@@ -1124,7 +1290,11 @@ const PdfSigner = () => {
                           min="8"
                           max="48"
                           value={Math.min(48, textFontSize)}
-                          onChange={(e) => setTextFontSize(Number(e.target.value))}
+                          onChange={(e) => {
+                            const sz = Number(e.target.value);
+                            setTextFontSize(sz);
+                            if (selectedTextItem) updateSelectedTextPlacement({ fontSizePt: sz });
+                          }}
                           className="w-full accent-indigo-600"
                         />
                       </div>
@@ -1133,7 +1303,11 @@ const PdfSigner = () => {
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setTextBold((b) => !b)}
+                            onClick={() => {
+                              const next = !textBold;
+                              setTextBold(next);
+                              if (selectedTextItem) updateSelectedTextPlacement({ bold: next });
+                            }}
                             className={`px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors ${
                               textBold
                                 ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
@@ -1144,7 +1318,11 @@ const PdfSigner = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setTextItalic((i) => !i)}
+                            onClick={() => {
+                              const next = !textItalic;
+                              setTextItalic(next);
+                              if (selectedTextItem) updateSelectedTextPlacement({ italic: next });
+                            }}
                             className={`px-2.5 py-1 rounded-lg border text-xs italic font-medium transition-colors ${
                               textItalic
                                 ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
@@ -1159,7 +1337,11 @@ const PdfSigner = () => {
                           <input
                             type="checkbox"
                             checked={isStampStyle}
-                            onChange={(e) => setIsStampStyle(e.target.checked)}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setIsStampStyle(next);
+                              if (selectedTextItem) updateSelectedTextPlacement({ isStamp: next });
+                            }}
                             className="accent-indigo-600"
                           />
                           <span>กรอบตราประทับ</span>
@@ -1192,23 +1374,60 @@ const PdfSigner = () => {
                           <button
                             key={c}
                             type="button"
-                            onClick={() => setTextColor(c)}
+                            onClick={() => {
+                              setTextColor(c);
+                              if (selectedTextItem) updateSelectedTextPlacement({ color: c });
+                            }}
                             style={{ backgroundColor: c }}
                             className={`w-5 h-5 rounded-full border-2 ${
                               textColor === c ? 'border-indigo-400 scale-110' : 'border-white shadow-sm'
                             }`}
                           />
                         ))}
+                        <input
+                          type="color"
+                          value={textColor}
+                          title="เลือกสีข้อความเพิ่มเติม"
+                          onChange={(e) => {
+                            const c = e.target.value;
+                            setTextColor(c);
+                            if (selectedTextItem) updateSelectedTextPlacement({ color: c });
+                          }}
+                          className="w-6 h-6 rounded-full cursor-pointer border border-gray-200 bg-transparent p-0"
+                        />
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={!textInput.trim()}
-                        onClick={() => handleAddTextStamp()}
-                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1"
-                      >
-                        <Plus size={14} /> วางลง PDF
-                      </button>
+                      {selectedTextItem ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!textInput.trim()}
+                            onClick={() => handleAddTextStamp()}
+                            className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 text-indigo-700 text-xs font-semibold flex items-center gap-1"
+                          >
+                            <Plus size={13} /> วางซ้ำเป็นอันใหม่
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(null);
+                              setTextInput('');
+                            }}
+                            className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                          >
+                            เสร็จสิ้น
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!textInput.trim()}
+                          onClick={() => handleAddTextStamp()}
+                          className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1"
+                        >
+                          <Plus size={14} /> วางลง PDF
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
