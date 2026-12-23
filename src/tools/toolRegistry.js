@@ -17,7 +17,7 @@ import {
   FolderPlus,
   Copy,
   History,
-  Key,
+  Settings,
   Sparkles,
   FileText,
   Image as ImageIcon,
@@ -26,7 +26,6 @@ import {
   FileEdit,
   LayoutTemplate,
   GitCompare,
-  BookOpen,
 } from 'lucide-react';
 
 export const TOOL_GROUPS = [
@@ -53,20 +52,12 @@ export const TOOL_GROUPS = [
         tileClass: 'tool-tile-sky',
         keywords: ['background', 'remove', 'bg', 'cutout', 'transparent', 'png', 'ลบพื้นหลัง', 'ไดคัท', 'ตัดฉากหลัง'],
       },
-      {
-        id: 'pdf_ai_summary',
-        label: 'AI สรุป/แปลเอกสาร PDF',
-        description: 'สรุปประเด็นสำคัญ แปลไทย-อังกฤษ และดึง Action Items จาก PDF ด้วย Gemini AI',
-        icon: BookOpen,
-        tileClass: 'tool-tile-violet',
-        keywords: ['summary', 'summarize', 'translate', 'ai', 'gemini', 'pdf', 'สรุป', 'แปลเอกสาร', 'แปลภาษา', 'สรุปเอกสาร'],
-      },
     ],
   },
   {
     id: 'pdf',
     label: 'จัดการ PDF',
-    subtitle: 'รวม แยก บีบอัด เซ็นชื่อ จัดเรียง ใส่ลายน้ำ ล็อกรหัส และแปลงไฟล์ PDF',
+    subtitle: 'รวม แยก บีบอัด เซ็นชื่อ จัดเรียง ล็อกรหัส และแปลง PDF',
     icon: FileText,
     tileClass: 'tool-tile-rose',
     items: [
@@ -178,7 +169,7 @@ export const TOOL_GROUPS = [
       {
         id: 'text_diff',
         label: 'เปรียบเทียบข้อความ (Diff)',
-        description: 'เทียบเอกสาร สัญญา หรือโค้ด 2 เวอร์ชันแบบบรรทัดต่อบรรทัด เห็นจุดเพิ่ม/ลบชัดเจน',
+        description: 'เทียบข้อความ 2 ชุดแบบบรรทัดต่อบรรทัด',
         icon: GitCompare,
         tileClass: 'tool-tile-teal',
         keywords: ['diff', 'compare', 'text', 'contract', 'version', 'เปรียบเทียบ', 'เทียบข้อความ', 'ตรวจแก้', 'สัญญา'],
@@ -248,12 +239,12 @@ export const UTILITY_TOOLS = [
   },
   {
     id: 'api_keys',
-    label: 'ตั้งค่า API Key',
-    description: 'จัดการ Gemini API Key สำหรับเครื่องมือ AI OCR และ Searchable PDF',
-    icon: Key,
+    label: 'ตั้งค่า',
+    description: 'API Key, คีย์ลัด, ธีม และแคช',
+    icon: Settings,
     tileClass: 'tool-tile-slate',
     groupLabel: 'ระบบ',
-    keywords: ['api', 'key', 'gemini', 'settings', 'ตั้งค่า', 'คีย์'],
+    keywords: ['settings', 'preferences', 'api', 'key', 'gemini', 'cache', 'hotkey', 'intro', 'mascot', 'ตั้งค่า', 'คีย์', 'แคช', 'คีย์ลัด'],
   },
 ];
 
@@ -271,29 +262,29 @@ export const ALL_TOOLS = [
 export const QUICK_ACTIONS = [
   {
     id: 'ocr',
-    actionTitle: 'ดึงข้อความจากรูปหรือหน้าจอ',
-    subtitle: 'ถอดข้อความภาษาไทย-อังกฤษด้วย AI OCR',
+    actionTitle: 'ดึงข้อความ OCR',
+    subtitle: 'แคปหน้าจอหรืออัปโหลดรูป',
     icon: Zap,
     tileClass: 'tool-tile-violet',
   },
   {
     id: 'compress_img',
-    actionTitle: 'แต่งรูปและบีบอัดตามขนาด KB',
-    subtitle: 'ครอป ย่อขนาด หรือคุมไฟล์ไม่เกิน 50–500 KB',
+    actionTitle: 'แต่งและบีบอัดรูป',
+    subtitle: 'ครอป ย่อขนาด คุม KB',
     icon: FileImage,
     tileClass: 'tool-tile-sage',
   },
   {
     id: 'pdf_merge',
-    actionTitle: 'รวมและจัดการไฟล์ PDF',
-    subtitle: 'รวมหลายไฟล์เป็นชุดเดียว พร้อมจัดลำดับหน้า',
+    actionTitle: 'รวมไฟล์ PDF',
+    subtitle: 'รวมไฟล์และจัดลำดับหน้า',
     icon: Files,
     tileClass: 'tool-tile-rose',
   },
   {
     id: 'bg_remover',
-    actionTitle: 'ลบพื้นหลังรูปภาพอัตโนมัติ',
-    subtitle: 'ตัดฉากหลังได้ภาพพื้นโปร่งใสในไม่กี่วินาที',
+    actionTitle: 'ลบพื้นหลังรูปภาพ',
+    subtitle: 'ตัดพื้นหลังเป็น PNG โปร่งใส',
     icon: Wand2,
     tileClass: 'tool-tile-sky',
   },

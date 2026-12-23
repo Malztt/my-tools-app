@@ -1,6 +1,6 @@
 [package]
 name = "worktools"
-version = "1.0.0"
+version = "2.0.0"
 description = "WorkTools — AI OCR, PDF, Image & QR Utility Suite"
 authors = ["WorkTools"]
 edition = "2021"

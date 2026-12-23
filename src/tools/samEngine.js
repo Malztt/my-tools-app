@@ -39,6 +39,7 @@ export const loadSamModel = async (onProgress) => {
     const { SamModel, AutoProcessor, env } = await import('@huggingface/transformers');
     env.allowLocalModels = false;
     env.useBrowserCache = true;
+    env.useWasmCache = true;
 
     const progress_callback = (info) => {
       if (!onProgress) return;
@@ -167,4 +168,68 @@ export const clearSamImageCache = () => {
   cachedImageKey = null;
   cachedRawImage = null;
   cachedEmbeddings = null;
+};
+
+// Inspect Browser/WebView Cache API usage for AI models (Transformers/SlimSAM, ISNet, Tesseract)
+export const getAiCacheSummary = async () => {
+  if (typeof caches === 'undefined') {
+    return { supported: false, totalBytes: 0, fileCount: 0, cacheNames: [], isCached: isAiModelsCached() };
+  }
+  try {
+    const names = await caches.keys();
+    let totalBytes = 0;
+    let fileCount = 0;
+    const details = [];
+
+    for (const name of names) {
+      const cache = await caches.open(name);
+      const keys = await cache.keys();
+      let cacheBytes = 0;
+      for (const req of keys) {
+        const res = await cache.match(req);
+        if (!res) continue;
+        const cl = Number(res.headers.get('Content-Length') || 0);
+        if (cl > 0) {
+          cacheBytes += cl;
+        } else {
+          try {
+            const buf = await res.clone().arrayBuffer();
+            cacheBytes += buf.byteLength;
+          } catch {
+            // ignore opaque responses
+          }
+        }
+      }
+      totalBytes += cacheBytes;
+      fileCount += keys.length;
+      details.push({ name, fileCount: keys.length, bytes: cacheBytes });
+    }
+
+    return {
+      supported: true,
+      totalBytes,
+      fileCount,
+      cacheNames: names,
+      details,
+      isCached: isAiModelsCached() || totalBytes > 10 * 1024 * 1024,
+    };
+  } catch {
+    return { supported: true, totalBytes: 0, fileCount: 0, cacheNames: [], details: [], isCached: isAiModelsCached() };
+  }
+};
+
+export const clearAllAiModelCaches = async () => {
+  clearSamImageCache();
+  samModel = null;
+  samProcessor = null;
+  loadingPromise = null;
+  try {
+    localStorage.removeItem(CACHE_FLAG_KEY);
+  } catch {
+    // ignore
+  }
+  if (typeof caches !== 'undefined') {
+    const names = await caches.keys();
+    await Promise.all(names.map((name) => caches.delete(name)));
+  }
 };

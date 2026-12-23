@@ -3,7 +3,6 @@ import {
   Search,
   ArrowUpRight,
   Clock,
-  Sparkles,
   Upload,
   FileText,
   FileImage,
@@ -48,7 +47,6 @@ const SUGGESTED_TOOLS_BY_TYPE = {
   pdf: [
     'pdf_text_editor',
     'pdf_signer',
-    'pdf_ai_summary',
     'pdf_merge',
     'compress_pdf',
     'pdf_split',
@@ -157,19 +155,12 @@ const HomeHub = ({ onSelectTool, onOpenToolWithFiles, onOpenSearch, recentToolId
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left: Headline + CTAs */}
         <div className="lg:col-span-7 bg-white rounded-2xl border border-gray-200 p-7 sm:p-8 flex flex-col justify-between">
-          <div className="space-y-4">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">
-              <Sparkles size={13} />
-              <span>รวม {TOOL_GROUPS.reduce((sum, g) => sum + g.items.length, 0)} เครื่องมือพร้อมใช้งาน</span>
-            </div>
-
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-gray-900 leading-[1.18]">
-              เครื่องมือทำงานประจำวัน.
-              <span className="block text-indigo-600 mt-1">ครบจบในที่เดียว.</span>
+          <div className="space-y-3">
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-gray-900 leading-tight">
+              WorkTools
             </h1>
-
-            <p className="text-sm sm:text-base text-gray-600 max-w-lg leading-relaxed">
-              จัดการไฟล์ PDF, แต่งและย่อขนาดรูปภาพ, ดึงข้อความ OCR, ลบพื้นหลัง และจัดการโฟลเดอร์เป็นชุดได้ทันทีแบบไม่ต้องสลับหลายโปรแกรม
+            <p className="text-sm text-gray-500 max-w-md">
+              PDF, รูปภาพ, OCR, ลบพื้นหลัง และจัดการไฟล์ ({TOOL_GROUPS.reduce((sum, g) => sum + g.items.length, 0)} เครื่องมือ)
             </p>
           </div>
 
@@ -193,7 +184,7 @@ const HomeHub = ({ onSelectTool, onOpenToolWithFiles, onOpenSearch, recentToolId
           <div>
             <div className="flex items-center justify-between mb-3 px-1">
               <h2 className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                งานที่ใช้บ่อย (Quick Actions)
+                ที่ใช้บ่อย
               </h2>
             </div>
 
@@ -269,10 +260,10 @@ const HomeHub = ({ onSelectTool, onOpenToolWithFiles, onOpenSearch, recentToolId
               <Upload size={22} />
             </div>
             <h2 className="text-base font-bold text-gray-900">
-              ลากไฟล์มาวางที่นี่ เพื่อเริ่มทำงานทันที
+              ลากไฟล์มาวางที่นี่
             </h2>
             <p className="text-xs text-gray-500 mt-1">
-              รองรับ PDF, รูปภาพ (JPG, PNG, WEBP), Excel/CSV หรือกด <kbd className="px-1.5 py-0.5 rounded bg-white border border-gray-200 font-mono text-[10px]">Ctrl+V</kbd> เพื่อวางรูปจากคลิปบอร์ด
+              PDF, รูปภาพ, Excel/CSV หรือกด <kbd className="px-1.5 py-0.5 rounded bg-white border border-gray-200 font-mono text-[10px]">Ctrl+V</kbd> วางจากคลิปบอร์ด
             </p>
             <div className="mt-4">
               <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors">
@@ -309,7 +300,7 @@ const HomeHub = ({ onSelectTool, onOpenToolWithFiles, onOpenSearch, recentToolId
                     </span>
                   </div>
                   <p className="text-xs text-gray-500 mt-0.5">
-                    {droppedFiles.length} ไฟล์ • {formatFileSize(totalDroppedSize)} — เลือกเครื่องมือด้านล่างเพื่อส่งไฟล์เข้าไปทำต่อทันที
+                    {droppedFiles.length} ไฟล์ • {formatFileSize(totalDroppedSize)}
                   </p>
                 </div>
               </div>
